@@ -49,7 +49,6 @@ button { font: inherit; }
 .tactical-note strong { display: block; color: var(--gold); margin-bottom: 0.2rem; }
 .trust-line { display: flex; flex-wrap: wrap; list-style: none; gap: 0.5rem 1.3rem; padding: 0; font-size: 0.82rem; color: var(--muted); }
 .trust-line li::before { content: '✓'; color: var(--primary); margin-right: 0.4rem; }
-.source-note { border-block: 1px solid var(--line); padding-block: 1rem; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.5rem; padding-block: 2.8rem; }
 .stat { padding-left: 1.5rem; border-left: 1px solid var(--line); }
 .stat:first-child { padding-left: 0; border-left: 0; }
