@@ -1,31 +1,29 @@
 # invade.io
 
-**Territory strategy on real-world maps. Built with Godot. Open to everyone.**
+**A free, open-source territory conquest game in the spirit of State.io, played on
+real-world maps. No ads. No in-app purchases. Built with Godot 4.**
 
-Drag between bases, coordinate your troops, and turn a foothold into a continental
-conquest. invade.io is an open-source, single-player strategy game with offline
-gameplay, no ads, and no in-app purchases.
-
-[**Play in your browser**](https://macarronesc.github.io/invade.io/play/)
-· [**Google Play**](https://play.google.com/store/apps/details?id=macarronesc.invadeio)
-· [Website](https://macarronesc.github.io/invade.io/)
-· [Documentation](https://macarronesc.github.io/invade.io/docs/)
-· [Run locally](#run-locally)
-· [Contribute](CONTRIBUTING.md)
-· [Support on Ko-fi](https://ko-fi.com/macarronesc)
-· [Make your own version](docs/FORKING.md)
+[**▶ Play in your browser**](https://macarronesc.github.io/invade.io/play/game/)
+· [**v1.0.0 on Google Play**](https://play.google.com/store/apps/details?id=macarronesc.invadeio)
+· [**Make your own version**](docs/FORKING.md)
 
 [![License: Apache-2.0](https://img.shields.io/github/license/macarronesc/invade.io)](LICENSE)
 [![Built with Godot 4.7](https://img.shields.io/badge/Godot-4.7-478cbf?logo=godotengine&logoColor=white)](docs/DEVELOPMENT.md)
 [![Stars](https://img.shields.io/github/stars/macarronesc/invade.io?style=flat)](https://github.com/macarronesc/invade.io/stargazers)
 
-The website includes a visual game tour, English/Spanish player pages, platform
-downloads, and searchable guides. Prefer reading in the repository? Start with
-the [Markdown documentation index](docs/README.md). Website changes deploy from
-`main`; PRs targeting `dev` provide a separate downloadable website/docs preview
-for testing. See the [preview instructions](docs/WEBSITE.md#download-a-dev-pr-preview).
-
 ![invade.io: blue troops advance from Lisbon toward a fortified enemy base in Madrid on a real-world map.](docs/store_assets/feature-graphic-1024x500.png)
+
+Drag between bases, coordinate your troops, and turn a foothold into a continental
+conquest. invade.io is a single-player strategy game with offline gameplay, made by
+one developer and given away for free to players and the open-source community.
+**If you enjoy it, a ⭐ helps other players and developers find it.**
+
+[Website](https://macarronesc.github.io/invade.io/)
+· [En español](https://macarronesc.github.io/invade.io/es/)
+· [Documentation](https://macarronesc.github.io/invade.io/docs/)
+· [Run locally](#run-locally)
+· [Contribute](#build-the-game-with-us)
+· [Support on Ko-fi](https://ko-fi.com/macarronesc)
 
 ## Drag. Send. Conquer.
 
@@ -60,9 +58,6 @@ it at full size. More about the [gameplay](docs/GAMEPLAY.md) and
 - **Offline, with local saves.** No account is required. Export and restore a
   backup from Settings; there is no cloud save or online leaderboard.
 
-These features describe the current source. Store availability and the installed
-release may differ; see [project status](docs/README.md#project-status).
-
 ## Run locally
 
 Use the **standard Godot 4.7.2 editor**; this is a GDScript project, so .NET is not
@@ -86,10 +81,17 @@ change, see [testing](docs/TESTING.md).
 
 ## Build the game with us
 
-invade.io brings geographic map generation, deterministic enemy decisions,
-mobile-oriented interfaces, multilingual typography, procedural audio, and local
-save recovery together in a playable Godot project. Its tests and store captures
-are part of the repository, so contributors can inspect and reproduce the work.
+A complete, shipped Godot 4 game you can read end to end, in plain GDScript:
+
+- **Maps generated from real geography** (Natural Earth) into playable boards.
+- **Deterministic enemy AI**, so battles and bugs are reproducible.
+- **19 languages**, including a right-to-left Arabic interface and per-script fonts.
+- **Procedural music and sound**, with no audio files to license.
+- **Automated tests and reproducible store screenshots** that run in CI.
+
+New here? Pick a [good first issue](https://github.com/macarronesc/invade.io/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+or a [help wanted](https://github.com/macarronesc/invade.io/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+task. Translation reviews and device reports count as much as code.
 
 Want your own take on it? [Fork it and publish your version](docs/FORKING.md).
 You can help with gameplay, regression tests, UI and accessibility, translation
@@ -113,12 +115,10 @@ Contribution PRs target **`dev`**; release PRs target `main`.
 
 ## Privacy and support
 
-Gameplay works without an internet connection. In the current source, optional
-usage statistics (Aptabase) and crash reports (Sentry) are **enabled by default**;
-saved choices are respected, and either option can be disabled separately in
-**Settings → Privacy**. See [telemetry documentation](docs/ANALYTICS.md) and the
-[public privacy policy](https://macarronesc.github.io/invade.io/privacy-policy.html).
-The published policy must match the installed release, not an unreleased checkout.
+Gameplay works offline and needs no account. Anonymous usage statistics (Aptabase)
+and crash reports (Sentry) are on by default and can each be turned off in
+**Settings → Privacy**; the browser version sends neither. Details:
+[telemetry](docs/ANALYTICS.md) · [privacy policy](https://macarronesc.github.io/invade.io/privacy-policy.html).
 
 Report bugs through [GitHub issues](https://github.com/macarronesc/invade.io/issues)
 with your version, device, and reproduction steps. Report vulnerabilities
