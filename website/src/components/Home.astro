@@ -19,8 +19,8 @@ const localized = (path: string) => href(`${lang === 'es' ? 'es/' : ''}${path}`)
       <h1 id="hero-title">{t.headline[0]} <span>{t.headline[1]}</span></h1>
       <p class="lead">{t.intro}</p>
       <div class="button-row">
-        <a class="button" href={localized('play/')}>{t.playWeb}</a>
-        <a class="button secondary" href={PLAY}>{t.download} <span aria-hidden="true">↗</span></a>
+        <a class="button" href={href('play/game/')}>{t.playWeb}</a>
+        <a class="button secondary" href={PLAY}>{t.download} · v{project.version} <span aria-hidden="true">↗</span></a>
         <a class="button secondary" href={REPO}>{t.code} <span aria-hidden="true">↗</span></a>
       </div>
       <a class="fine-print" href={localized('download/')}>{t.platforms}</a>
@@ -34,7 +34,6 @@ const localized = (path: string) => href(`${lang === 'es' ? 'es/' : ''}${path}`)
       <div class="tactical-note"><strong>{t.tacticTitle}</strong><span>{t.tacticBody}</span></div>
     </div>
   </section>
-  <div class="source-note"><p class="container fine-print">{t.source} <strong>{project.version}</strong>. {t.sourceEnd} <a href={href('docs/#project-status')}>{lang === 'es' ? 'Estado del proyecto (inglés)' : 'Project status'}</a></p></div>
   <div class="stats container">{t.stats.map(([value, label]) => <div class="stat"><strong>{value}</strong><span>{label}</span></div>)}</div>
 
   <section class="section container" id="how-to-play" aria-labelledby="controls-title">
