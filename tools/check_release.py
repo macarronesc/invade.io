@@ -41,6 +41,8 @@ if __name__ == "__main__":
             old_version, old_code = versions(*previous)
             if version <= old_version or code <= old_code:
                 raise ValueError("A main release must increase both semantic version and Android version code")
+        if f"v{'.'.join(map(str, version))} on Google Play" not in pathlib.Path("README.md").read_text():
+            raise ValueError("README's Google Play link must show the source version")
     except (ValueError, configparser.Error, subprocess.CalledProcessError) as error:
         parser.exit(1, str(error) + "\n")
     print(".".join(map(str, version)))
