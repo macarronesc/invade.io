@@ -11,7 +11,7 @@ real-world maps. No ads. No in-app purchases. Built with Godot 4.**
 [![Built with Godot 4.7](https://img.shields.io/badge/Godot-4.7-478cbf?logo=godotengine&logoColor=white)](docs/DEVELOPMENT.md)
 [![Stars](https://img.shields.io/github/stars/macarronesc/invade.io?style=flat)](https://github.com/macarronesc/invade.io/stargazers)
 
-![invade.io: blue troops advance from Lisbon toward a fortified enemy base in Madrid on a real-world map.](docs/store_assets/feature-graphic-1024x500.png)
+![invade.io gameplay: dragging blue troops between real-world cities to capture bases and conquer territory.](docs/store_assets/gameplay.gif)
 
 Drag between bases, coordinate your troops, and turn a foothold into a continental
 conquest. invade.io is a single-player strategy game with offline gameplay, made by
