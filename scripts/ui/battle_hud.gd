@@ -671,13 +671,13 @@ func _update_objective() -> void:
 		objective_label.add_theme_color_override("font_color", color)
 
 func _process(delta: float) -> void:
-	if battle_controller:
-		_dominance_timer -= delta
-		if _dominance_timer <= 0.0:
-			_dominance_timer = DOMINANCE_UPDATE_INTERVAL
-			_update_dominance_bar()
-			_update_objective()
+	if is_instance_valid(battle_controller) and not get_tree().paused:
 		if not battle_controller.is_game_over:
+			_dominance_timer -= delta
+			if _dominance_timer <= 0.0:
+				_dominance_timer = DOMINANCE_UPDATE_INTERVAL
+				_update_dominance_bar()
+				_update_objective()
 			_update_target_time()
 	_update_confetti(delta)
 
@@ -724,6 +724,7 @@ func _update_confetti(delta: float) -> void:
 	if confetti_pieces.is_empty():
 		return
 	var unscaled_dt = delta / maxf(Engine.time_scale, 0.01)
+	var max_y := maxf(900.0, confetti_overlay.size.y + 40.0)
 	for i in range(confetti_pieces.size() - 1, -1, -1):
 		var p = confetti_pieces[i]
 		p["vel"].y += 580.0 * unscaled_dt
@@ -731,7 +732,7 @@ func _update_confetti(delta: float) -> void:
 		p["rot"] += p["rot_speed"] * unscaled_dt
 		p["wobble"] += p["wobble_speed"] * unscaled_dt
 		p["alpha"] = maxf(0.0, p["alpha"] - unscaled_dt * 0.5)
-		if p["alpha"] <= 0.0 or p["pos"].y > 900.0:
+		if p["alpha"] <= 0.0 or p["pos"].y > max_y:
 			confetti_pieces.remove_at(i)
 	confetti_overlay.queue_redraw()
 

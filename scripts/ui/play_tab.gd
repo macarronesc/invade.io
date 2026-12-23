@@ -398,10 +398,13 @@ func _build_level_node(level_id: String, index: int) -> Control:
 
 func refresh_appearance() -> void:
 	var selection := selected_level_id
+	var saved_scroll := _side.scroll_vertical if is_instance_valid(_side) else 0
 	UIThemeHelper.clear(self)
 	_build()
 	_refresh_display()
-	_select_level(selection)
+	_select_level(selection, true)
+	if is_instance_valid(_side):
+		_side.set_deferred("scroll_vertical", saved_scroll)
 
 ## Coloca cada nivel sobre su región real del continente y dibuja la silueta detrás
 func _apply_continent_layout(continent_id: String, color: Color) -> void:
@@ -417,8 +420,9 @@ static func _build_continent_layout(continent_id: String) -> Dictionary:
 		per_level.append(LevelDatabase.get_level_lonlats(level_id))
 	return LevelGenerator.overview_layout(per_level, SILHOUETTE_RECT, SILHOUETTE_CLIP, NODE_RECT, NODE_MIN_DISTANCE)
 
-func _select_level(level_id: String) -> void:
-	AudioManager.play_click()
+func _select_level(level_id: String, silent: bool = false) -> void:
+	if not silent:
+		AudioManager.play_click()
 	selected_level_id = level_id
 	_update_briefing_card()
 

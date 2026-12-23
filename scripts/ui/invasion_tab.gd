@@ -386,24 +386,30 @@ func _select_continent(continent_id: String) -> void:
 	rebuild()
 
 func _select_region(region_id: String) -> void:
-	if not _map_region_ids.has(region_id):
+	if region_id == selected_region or not _map_region_ids.has(region_id):
 		return
 	AudioManager.play_click()
 	var previous := selected_region
 	selected_region = region_id
 	last_region = region_id
 	for id in [previous, selected_region]:
-		var pin := map_container.get_node("MapPin_" + id) as Button
-		UIThemeHelper.style_map_pin(pin, UIThemeHelper.colors.primary if id == selected_region else UIThemeHelper.colors.text, UIThemeHelper.colors.ink)
-		region_buttons[id].set_pressed_no_signal(id == selected_region)
+		if id == "":
+			continue
+		var pin := map_container.get_node_or_null("MapPin_" + id) as Button
+		if pin != null:
+			UIThemeHelper.style_map_pin(pin, UIThemeHelper.colors.primary if id == selected_region else UIThemeHelper.colors.text, UIThemeHelper.colors.ink)
+		if region_buttons.has(id) and is_instance_valid(region_buttons[id]):
+			region_buttons[id].set_pressed_no_signal(id == selected_region)
 	var focused := get_viewport().gui_get_focus_owner()
-	var restore_focus := focused != null and detail_card.is_ancestor_of(focused)
+	var restore_focus := focused != null and is_instance_valid(detail_card) and detail_card.is_ancestor_of(focused)
 	_build_detail(selected_continent)
 	UIThemeHelper.pass_scroll_events(detail_card)
-	_scroll_to_region.call_deferred(region_buttons[region_id].get_parent().get_parent(), region_buttons[region_id])
-	if restore_focus:
-		region_buttons[region_id].grab_focus.call_deferred()
-	_map_overlay.queue_redraw()
+	if region_buttons.has(region_id) and is_instance_valid(region_buttons[region_id]):
+		_scroll_to_region.call_deferred(region_buttons[region_id].get_parent().get_parent(), region_buttons[region_id])
+		if restore_focus:
+			region_buttons[region_id].grab_focus.call_deferred()
+	if is_instance_valid(_map_overlay):
+		_map_overlay.queue_redraw()
 	_wake_animation()
 
 func _start_front(level_id: String) -> void:

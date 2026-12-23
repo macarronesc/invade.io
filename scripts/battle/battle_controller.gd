@@ -81,6 +81,13 @@ var _objective_held: float = 0.0
 var _remate_seconds := 0.0
 var _remate_used := false
 var _resolving_arrivals := false
+var _siege_by_target: Dictionary = {}
+var _enemy_bases_buf: Array[BaseNode] = []
+var _sea_lane_adj: Dictionary = {}
+var _sea_lane_source: Variant = null
+var _arrow_color_buf := PackedColorArray([Color.WHITE])
+static var _arrow_indices_cache: Dictionary = {}
+const _EMPTY_TROOPS: Array = []
 
 @onready var bases_container: Node2D = get_node_or_null("BasesContainer")
 @onready var troops_container: Node2D = get_node_or_null("TroopsContainer")
@@ -379,24 +386,49 @@ func _process_boss(delta: float) -> void:
 			base.float_text("+%d" % reinforcement, BaseNode.MARKER_GOLD)
 			base.queue_redraw()
 
+func _sync_sea_lanes() -> void:
+	var lanes: Variant = level_data.get("sea_lanes")
+	if lanes == _sea_lane_source:
+		return
+	_sea_lane_source = lanes
+	_sea_lane_adj.clear()
+	if lanes == null:
+		return
+	for route in lanes:
+		var a_idx: int = route.x
+		var b_idx: int = route.y
+		if a_idx >= 0 and a_idx < bases.size() and b_idx >= 0 and b_idx < bases.size():
+			var ba := bases[a_idx]
+			var bb := bases[b_idx]
+			if not _sea_lane_adj.has(ba):
+				_sea_lane_adj[ba] = {}
+			if not _sea_lane_adj.has(bb):
+				_sea_lane_adj[bb] = {}
+			_sea_lane_adj[ba][bb] = true
+			_sea_lane_adj[bb][ba] = true
+
 func can_dispatch(from_base: BaseNode, to_base: BaseNode) -> bool:
 	if from_base == to_base:
 		return false
 	if not level_data.has("sea_lanes"):
 		return true
-	var a := bases.find(from_base)
-	var b := bases.find(to_base)
-	return level_data["sea_lanes"].has(Vector2i(a, b)) or level_data["sea_lanes"].has(Vector2i(b, a))
+	_sync_sea_lanes()
+	return _sea_lane_adj.has(from_base) and _sea_lane_adj[from_base].has(to_base)
 
 func _update_siege_alerts() -> void:
-	var by_target := {}
+	for bucket in _siege_by_target.values():
+		bucket.clear()
 	for t in active_troops:
 		if _is_alive(t) and is_instance_valid(t.target_base):
-			if not by_target.has(t.target_base):
-				by_target[t.target_base] = []
-			by_target[t.target_base].append(t)
+			var bucket: Array
+			if _siege_by_target.has(t.target_base):
+				bucket = _siege_by_target[t.target_base]
+			else:
+				bucket = []
+				_siege_by_target[t.target_base] = bucket
+			bucket.append(t)
 	for b in bases:
-		b.update_siege_status(by_target.get(b, []))
+		b.update_siege_status(_siege_by_target.get(b, _EMPTY_TROOPS))
 
 ## Tropa en juego: no liberada, no pendiente de borrar y con unidades
 static func _is_alive(t) -> bool:
@@ -405,34 +437,35 @@ static func _is_alive(t) -> bool:
 func _incoming_player_troops(target: BaseNode) -> Array:
 	var total := 0
 	var is_close := false
+	var close_dist_sq := (target.radius + 200.0) * (target.radius + 200.0)
 	for t in active_troops:
 		if _is_alive(t) and t.faction == GameManager.Faction.PLAYER and t.target_base == target:
 			total += t.count
-			if t.global_position.distance_to(target.global_position) <= target.radius + 200.0:
+			if t.global_position.distance_squared_to(target.global_position) <= close_dist_sq:
 				is_close = true
 	return [total, is_close]
 
 func _check_decisive_assault() -> void:
 	if _remate_used or GameManager.settings["reduced_motion"]:
 		return
-	var enemy_bases: Array[BaseNode] = []
+	_enemy_bases_buf.clear()
 	for b in bases:
 		if b.faction != GameManager.Faction.PLAYER and b.faction != GameManager.Faction.NEUTRAL:
-			enemy_bases.append(b)
+			_enemy_bases_buf.append(b)
 
 	# Si la cámara lenta ya está activa, verificar si el asalto decisivo ha concluido o fracasado
 	if is_slow_motion_active:
-		if enemy_bases.size() > 1 or (enemy_bases.size() == 1 and _incoming_player_troops(enemy_bases[0])[0] == 0):
+		if _enemy_bases_buf.size() > 1 or (_enemy_bases_buf.size() == 1 and _incoming_player_troops(_enemy_bases_buf[0])[0] == 0):
 			is_slow_motion_active = false
 		return
 
 	# Caso 1: Asalto decisivo sobre la última base enemiga
-	if enemy_bases.size() == 1:
-		var incoming = _incoming_player_troops(enemy_bases[0])
-		if incoming[0] > enemy_bases[0].get_effective_defense() and incoming[1]:
+	if _enemy_bases_buf.size() == 1:
+		var incoming = _incoming_player_troops(_enemy_bases_buf[0])
+		if incoming[0] > _enemy_bases_buf[0].get_effective_defense() and incoming[1]:
 			start_slow_motion()
 	# Caso 2: Golpe de gracia sobre la última tropa hostil (0 bases enemigas)
-	elif enemy_bases.is_empty():
+	elif _enemy_bases_buf.is_empty():
 		var any_enemy := false
 		var any_close := false
 		for et in active_troops:
@@ -442,7 +475,8 @@ func _check_decisive_assault() -> void:
 			var pb = et.target_base
 			if not is_instance_valid(pb) or pb.faction != GameManager.Faction.PLAYER or et.count > pb.get_effective_defense():
 				return
-			if et.global_position.distance_to(pb.global_position) <= pb.radius + 200.0:
+			var r_sq: float = (pb.radius + 200.0) * (pb.radius + 200.0)
+			if et.global_position.distance_squared_to(pb.global_position) <= r_sq:
 				any_close = true
 		if any_enemy and any_close:
 			start_slow_motion()
@@ -1008,6 +1042,30 @@ func _draw_drag_overlay() -> void:
 	if hovered_target:
 		_draw_target_preview(canvas, hovered_target)
 
+static func _arrow_strip_indices(n: int) -> PackedInt32Array:
+	if _arrow_indices_cache.has(n):
+		return _arrow_indices_cache[n]
+	var indices := PackedInt32Array()
+	if n < 2:
+		return indices
+	indices.resize((n - 1) * 6)
+	var k := 0
+	var last := n * 2 - 1
+	for i in n - 1:
+		var l0 := i
+		var l1 := i + 1
+		var r0 := last - i
+		var r1 := last - i - 1
+		indices[k] = l0
+		indices[k + 1] = l1
+		indices[k + 2] = r0
+		indices[k + 3] = l1
+		indices[k + 4] = r1
+		indices[k + 5] = r0
+		k += 6
+	_arrow_indices_cache[n] = indices
+	return indices
+
 func _draw_arrow(canvas: CanvasItem, start_pt: Vector2, end_pt: Vector2, player_color: Color) -> void:
 	var dist = start_pt.distance_to(end_pt)
 	if dist < 10.0:
@@ -1015,21 +1073,16 @@ func _draw_arrow(canvas: CanvasItem, start_pt: Vector2, end_pt: Vector2, player_
 	var p1 = get_bezier_control_point(start_pt, end_pt, drag_velocity)
 	var curve_pts = sample_bezier_points(start_pt, p1, end_pt, clampi(int(dist / 14.0), 16, 36))
 
-	# Bound curves and pre-triangulate the ribbons: fast short swipes can fold their offset edges.
 	var glow_poly := _build_arrow_ribbon(curve_pts, 20.0, 6.5)
 	var core_poly := _build_arrow_ribbon(curve_pts, 13.0, 3.5)
-	var glow_color := Color(1.0, 1.0, 1.0, 0.28)
-	var core_color := Color(player_color, 0.92)
-	var glow_indices := Geometry2D.triangulate_polygon(glow_poly)
-	var core_indices := Geometry2D.triangulate_polygon(core_poly)
-	if glow_indices.is_empty() or core_indices.is_empty():
-		canvas.draw_polyline(curve_pts, glow_color, 20.0, true)
-		canvas.draw_polyline(curve_pts, core_color, 10.0, true)
-	else:
-		RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), glow_indices, glow_poly, PackedColorArray([glow_color]))
-		RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), core_indices, core_poly, PackedColorArray([core_color]))
+	var indices := _arrow_strip_indices(curve_pts.size())
+	var ci := canvas.get_canvas_item()
+	_arrow_color_buf[0] = Color(1.0, 1.0, 1.0, 0.28)
+	RenderingServer.canvas_item_add_triangle_array(ci, indices, glow_poly, _arrow_color_buf)
+	_arrow_color_buf[0] = Color(player_color, 0.92)
+	RenderingServer.canvas_item_add_triangle_array(ci, indices, core_poly, _arrow_color_buf)
 
-	# 2. Puntos animados fluidos (Marching Dots)
+	# 2. Puntos animados fluidos (Marching Dots) con disco compartido para agrupar draw calls
 	var num_dots = clampi(int(dist / 38.0), 6, 14)
 	for d in num_dots:
 		var t_dot = fmod(marching_dots_phase + float(d) / float(num_dots), 1.0)
@@ -1037,8 +1090,8 @@ func _draw_arrow(canvas: CanvasItem, start_pt: Vector2, end_pt: Vector2, player_
 			continue
 		var dot_pos = evaluate_quadratic_bezier(start_pt, p1, end_pt, t_dot)
 		var dot_r = lerpf(4.5, 2.4, t_dot)
-		canvas.draw_circle(dot_pos, dot_r + 1.5, Color(1.0, 1.0, 1.0, 0.35))
-		canvas.draw_circle(dot_pos, dot_r, Color.WHITE)
+		Icons.draw_disc(canvas, dot_pos, dot_r + 1.5, Color(1.0, 1.0, 1.0, 0.35))
+		Icons.draw_disc(canvas, dot_pos, dot_r, Color.WHITE)
 
 	# 3. Cabeza de flecha poligonal orientada
 	if dist > 20.0:

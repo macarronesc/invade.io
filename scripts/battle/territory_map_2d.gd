@@ -45,9 +45,15 @@ var country_borders: Array[PackedVector2Array] = []
 var _land_bounds: Array[Rect2] = []
 var _land_fills: Array[FilledPolygon] = []
 var _land_outlines: Array[PackedVector2Array] = []
+var _border_stroke: FilledPolygon = null
+var _coast_stroke: FilledPolygon = null
+var _cell_shadow_stroke: FilledPolygon = null
+var _cell_border_stroke: FilledPolygon = null
+var _stroke_border_width := -1.0
 
 func _ready() -> void:
 	EventBus.base_captured.connect(func(base, _prev, new_faction): on_base_conquered(base, new_faction))
+	set_process(false)
 	queue_redraw()
 
 ## `geo` = {"land": [polígonos], "borders": [polilíneas]} en coordenadas del mapa (opcional)
@@ -69,6 +75,12 @@ func generate_map(bases: Array, bounds: Rect2 = Rect2(), geo: Dictionary = {}) -
 				outlines.append(_closed(poly))
 		geo["outlines"] = outlines
 	_land_outlines = geo["outlines"]
+	if not geo.has("border_stroke_10"):
+		geo["border_stroke_10"] = FilledPolygon.build_stroke_batch(country_borders, 1.0)
+	_border_stroke = geo["border_stroke_10"]
+	if not geo.has("coast_stroke_18"):
+		geo["coast_stroke_18"] = FilledPolygon.build_stroke_batch(_land_outlines, 1.8)
+	_coast_stroke = geo["coast_stroke_18"]
 
 	cells.clear()
 	var valid_bases: Array[BaseNode] = []
@@ -116,7 +128,18 @@ func generate_map(bases: Array, bounds: Rect2 = Rect2(), geo: Dictionary = {}) -
 	for cell in cells:
 		for piece in cell.pieces:
 			cell.outlines.append(_closed(piece))
+	_stroke_border_width = -1.0
+	_rebuild_cell_strokes()
+	set_process(false)
 	queue_redraw()
+
+func _rebuild_cell_strokes() -> void:
+	_stroke_border_width = border_width
+	var all_outlines: Array = []
+	for cell in cells:
+		all_outlines.append_array(cell.outlines)
+	_cell_shadow_stroke = FilledPolygon.build_stroke_batch(all_outlines, border_width + 1.2)
+	_cell_border_stroke = FilledPolygon.build_stroke_batch(all_outlines, border_width)
 
 ## Recorta cada celda a la tierra firme (o la deja entera si el nivel no tiene geografía)
 func _build_pieces() -> void:
@@ -164,6 +187,8 @@ func _process(delta: float) -> void:
 
 	if has_active_animation:
 		queue_redraw()
+	else:
+		set_process(false)
 
 func on_base_conquered(base: BaseNode, new_faction: int) -> void:
 	var cell = get_cell_for_base(base)
@@ -174,6 +199,8 @@ func on_base_conquered(base: BaseNode, new_faction: int) -> void:
 		cell.flash_intensity = 0.0 if GameManager.settings["reduced_motion"] else 0.45
 		if GameManager.settings["reduced_motion"]:
 			cell.current_color = cell.target_color
+		else:
+			set_process(true)
 		queue_redraw()
 
 func get_cell_for_base(base: BaseNode) -> TerritoryCell:
@@ -190,6 +217,8 @@ func get_faction_territory_color(faction: int) -> Color:
 func _draw() -> void:
 	if cells.is_empty() and land.is_empty():
 		return
+	if not is_equal_approx(_stroke_border_width, border_width):
+		_rebuild_cell_strokes()
 
 	# 1. Tierra firme sin dueño (también fuera del mapa, para pantallas más altas o anchas)
 	for fill in _land_fills:
@@ -205,19 +234,16 @@ func _draw() -> void:
 			fill.draw(self, fill_col)
 
 	# 3. Fronteras reales entre países y línea de costa (referencia cartográfica sutil)
-	for line in country_borders:
-		draw_polyline(line, country_border_color, 1.0, true)
-	for outline in _land_outlines:
-		draw_polyline(outline, coast_color, 1.8, true)
+	if _border_stroke != null:
+		_border_stroke.draw(self, country_border_color)
+	if _coast_stroke != null:
+		_coast_stroke.draw(self, coast_color)
 
-	# 4. Fronteras territoriales: sombra y trazo. El borde de juego manda; no se duplica
-	#    con un tercer acento de facción que ensuciaba los límites.
-	for cell in cells:
-		for outline in cell.outlines:
-			draw_polyline(outline, Color(0.02, 0.05, 0.08, 0.28), border_width + 1.2, true)
-	for cell in cells:
-		for outline in cell.outlines:
-			draw_polyline(outline, border_color, border_width, true)
+	# 4. Fronteras territoriales: sombra y trazo en un solo lote triangulado cada una.
+	if _cell_shadow_stroke != null:
+		_cell_shadow_stroke.draw(self, Color(0.02, 0.05, 0.08, 0.28))
+	if _cell_border_stroke != null:
+		_cell_border_stroke.draw(self, border_color)
 
 	# 5. Marco perimetral (sólo en el mapa abstracto sin geografía)
 	if land.is_empty():

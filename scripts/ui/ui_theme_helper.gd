@@ -773,8 +773,12 @@ static func create_modal_card(title: String, body: String, button_text: String, 
 			var body_node = body_ref.get_ref()
 			var body_text = text_ref.get_ref()
 			var root_node = root_ref.get_ref()
+			var panel_node = panel_ref.get_ref()
 			if body_node and body_text and root_node:
-				var max_body := maxf(160.0, root_node.get_viewport_rect().size.y - 320.0)
+				var view_size: Vector2 = root_node.get_viewport_rect().size
+				if panel_node and view_size.x > 0.0:
+					panel_node.custom_minimum_size.x = minf(880.0, maxf(320.0, view_size.x - 64.0))
+				var max_body := maxf(160.0, view_size.y - 320.0)
 				body_node.custom_minimum_size.y = minf(body_text.get_combined_minimum_size().y, max_body)
 		fit_body.call_deferred()
 		if root.is_inside_tree():

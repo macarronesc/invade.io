@@ -389,6 +389,7 @@ func run_all_tests() -> void:
 	test_telemetry_schema_and_privacy()
 	test_candidate_telemetry_is_tagged()
 	test_phase0_regressions()
+	test_phase1_regressions()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6324,4 +6325,75 @@ func test_phase0_regressions() -> void:
 	GameManager.current_level_id = "daily_20500"
 	assert_equals(NextGoal._boss(), "", "NextGoal._boss ignora IDs fuera de campaña")
 	GameManager.current_level_id = prev_current
+
+func test_phase1_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 1 (Persistencia Endurecida y Rendimiento)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. _apply_save() clamps extreme numbers, allowlists achievements, deduplicates seen_tips, syncs O(1) city set
+	GameManager._apply_save({
+		"coins": 9_999_999_999,
+		"experience": 9_999_999_999,
+		"conquest_next": 9_999_999,
+		"seen_tips": ["tip_a", "tip_a", "", "x".repeat(200), 123],
+		"achievements": {"first_victory": "unlocked", "fake_hacked_id": "unlocked"},
+		"daily": {"last_claim_day": -50, "streak": -3, "challenge_day": -99},
+		"conquered_cities": ["madrid", "paris", "unknown_city_xyz"],
+	})
+	assert_equals(GameManager.coins, GameManager.MAX_COINS, "Monedas acotadas a MAX_COINS al cargar")
+	assert_equals(GameManager.experience, GameManager.MAX_EXPERIENCE, "XP acotada a MAX_EXPERIENCE al cargar")
+	assert_equals(GameManager.conquest_next, GameManager.MAX_CONQUEST_NEXT, "conquest_next acotado al cargar")
+	assert_equals(GameManager.seen_tips, ["tip_a"] as Array[String], "seen_tips deduplicado y saneado")
+	assert_true(GameManager.is_achievement_unlocked("first_victory"), "Logro válido conservado")
+	assert_true(not GameManager.is_achievement_unlocked("fake_hacked_id"), "Logro desconocido descartado al cargar")
+	assert_equals(int(GameManager.daily["streak"]), 0, "Racha diaria negativa se ajusta a 0")
+	assert_true(GameManager._conquered_city_set.has("madrid") and not GameManager._conquered_city_set.has("unknown_city_xyz"), "Índice O(1) de ciudades sincronizado")
+
+	# 2. Mid-session disk corruption does not brick subsequent saves
+	var path := "user://test_phase1_corrupt.json"
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+	var manager := SaveCountingHarness.new()
+	add_child(manager)
+	manager.save_path = path
+	manager.coins = 500
+	assert_equals(manager.save_game(), OK, "Guardado inicial correcto")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("{corrupt mid session")
+	f.close()
+	manager.coins = 550
+	assert_equals(manager.save_game(), OK, "Guardar tras corrupción en disco en mitad de sesión se recupera automáticamente")
+	assert_true(FileAccess.file_exists(path + ".corrupt"), "El archivo dañado se aparta como .corrupt")
+	assert_equals(int(manager._read_save(path)["data"]["coins"]), 550, "El nuevo estado válido queda guardado en disco")
+	manager.free()
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+
+	# 3. FilledPolygon stroke & segment batching + Arrow strip indices
+	var poly := PackedVector2Array([Vector2(0, 0), Vector2(100, 0), Vector2(100, 100), Vector2(0, 0)])
+	var segs := FilledPolygon.polylines_to_segments([poly])
+	assert_equals(segs.size(), 6, "polylines_to_segments genera 2 vértices por segmento")
+	var stroke := FilledPolygon.build_stroke_batch([poly], 4.0)
+	assert_true(stroke != null and stroke.points.size() == 8 and stroke.indices.size() == 18, "build_stroke_batch genera malla triangulada exacta")
+	var strip_idx := BattleController._arrow_strip_indices(10)
+	assert_equals(strip_idx.size(), 54, "Los índices de la flecha generan (n-1)*6 índices O(n)")
+
+	# 4. TerritoryMap2D disables _process when idle and wakes on conquest
+	var map := TerritoryMap2D.new()
+	add_child(map)
+	var b1 := _make_base(Vector2(200, 200), GameManager.Faction.PLAYER)
+	var b2 := _make_base(Vector2(600, 200), GameManager.Faction.ENEMY_1)
+	map.generate_map([b1, b2], Rect2(0, 0, 800, 400))
+	assert_true(not map.is_processing(), "TerritoryMap2D desactiva _process en reposo")
+	var prev_rm: bool = GameManager.settings["reduced_motion"]
+	GameManager.settings["reduced_motion"] = false
+	map.on_base_conquered(b2, GameManager.Faction.PLAYER)
+	assert_true(map.is_processing(), "TerritoryMap2D activa _process al iniciar transición de conquista")
+	GameManager.settings["reduced_motion"] = prev_rm
+	map.free()
+	b1.free()
+	b2.free()
+
+	GameManager._apply_save(saved)
+
 

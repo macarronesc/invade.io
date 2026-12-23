@@ -159,18 +159,26 @@ static func _add_tone(buf: PackedFloat32Array, start: float, duration: float, fr
 		attack: float, release: float, decay: float, harmonic: float) -> void:
 	var n := buf.size()
 	var frames := int(duration * MIX_RATE)
-	var first := int(start * MIX_RATE)
+	var idx := int(start * MIX_RATE) % n
 	var inc := TAU * freq / MIX_RATE
-	var attack_frames := maxf(1.0, attack * MIX_RATE)
-	var release_frames := maxf(1.0, release * MIX_RATE)
+	var inv_attack := 1.0 / maxf(1.0, attack * MIX_RATE)
+	var inv_release := 1.0 / maxf(1.0, release * MIX_RATE)
+	var decay_env := 1.0
+	var decay_step := exp(-decay / MIX_RATE) if decay > 0.0 else 1.0
 	var phase := 0.0
+	var has_decay := decay > 0.0
 	for i in frames:
-		var env := minf(1.0, i / attack_frames) * minf(1.0, (frames - i) / release_frames)
-		if decay > 0.0:
-			env *= exp(-decay * i / MIX_RATE)
-		var idx := (first + i) % n
-		buf[idx] += (sin(phase) + sin(phase * 2.0) * harmonic) * volume * env
+		var env := minf(1.0, i * inv_attack) * minf(1.0, (frames - i) * inv_release)
+		if has_decay:
+			env *= decay_env
+			decay_env *= decay_step
+		var s := sin(phase)
+		var s2 := 2.0 * s * cos(phase)
+		buf[idx] += (s + s2 * harmonic) * volume * env
 		phase += inc
+		idx += 1
+		if idx >= n:
+			idx = 0
 
 static func _add_kick(buf: PackedFloat32Array, start: float) -> void:
 	var n := buf.size()
