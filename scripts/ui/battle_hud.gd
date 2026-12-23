@@ -932,20 +932,12 @@ func _refresh_next_goal() -> void:
 func _on_result_action() -> void:
 	if GameManager.can_suggest_combat_upgrade() and not _result.get("is_daily_challenge", false):
 		if is_instance_valid(battle_controller):
-			if _result.get("is_conquest", false):
-				GameManager.play_conquest(GameManager.conquest_next)
-			elif _result.get("is_invasion", false):
-				var next_invasion := GameManager.next_invasion_level(battle_controller.level_id)
-				if next_invasion != "":
-					GameManager.play_level(next_invasion)
-			elif _result.get("is_ascension", false):
-				var next_ascension := GameManager.next_ascension_level(battle_controller.level_id)
-				if next_ascension != "":
-					GameManager.play_level(next_ascension)
-			else:
-				var next := GameManager.get_next_level(battle_controller.level_id)
-				if next != "":
-					GameManager.play_level(next)
+			var next_id := GameManager.next_level_for(battle_controller.level_id)
+			if next_id != "":
+				if _result.get("is_conquest", false):
+					GameManager.play_conquest(GameManager.conquest_next)
+				else:
+					GameManager.play_level(next_id)
 		_on_upgrade_pressed()
 
 func _on_equip_reward() -> void:
@@ -1145,11 +1137,11 @@ func _on_retry_pressed() -> void:
 	_leave_battle()
 
 func _on_next_level_pressed() -> void:
-	var next_id := ModeRegistry.next_level_id(battle_controller.level_id, GameManager)
+	var next_id := GameManager.next_level_for(battle_controller.level_id)
 	if next_id == "":
 		_on_map_pressed()
 		return
-	if ModeRegistry.mode_of(battle_controller.level_id) == "conquest":
+	if LevelDatabase.mode_of(battle_controller.level_id) == "conquest":
 		GameManager.play_conquest(LevelGenerator.conquest_index(next_id))
 	else:
 		GameManager.play_level(next_id)
@@ -1159,7 +1151,13 @@ func _on_next_level_pressed() -> void:
 func exit_tab() -> String:
 	if not is_instance_valid(battle_controller):
 		return "play"
-	return ModeRegistry.exit_tab(battle_controller.level_id)
+	match LevelDatabase.mode_of(battle_controller.level_id):
+		"daily":
+			return "challenges"
+		"invasion":
+			return "invasion"
+		_:
+			return "play"
 
 func _on_map_pressed() -> void:
 	MainMenuUI.next_tab = exit_tab()

@@ -267,7 +267,7 @@ func recommended_combat_upgrade(affordable_only: bool = false) -> String:
 	return ""
 
 func can_suggest_combat_upgrade() -> bool:
-	return ModeRegistry.allows_upgrade_hint(get_battle_level_id()) and recommended_combat_upgrade(true) != ""
+	return LevelDatabase.mode_of(get_battle_level_id()) != "daily" and recommended_combat_upgrade(true) != ""
 
 ## Primera compra guiada: aún no ha mejorado nada y ya puede permitírselo
 func should_suggest_first_upgrade() -> bool:
@@ -420,6 +420,20 @@ func get_next_level(level_id: String) -> String:
 	var ids := LevelDatabase.get_level_ids()
 	var i := ids.find(level_id)
 	return ids[i + 1] if i >= 0 and i + 1 < ids.size() else ""
+
+## Siguiente nivel jugable para cualquier modo ("" si no hay siguiente)
+func next_level_for(level_id: String) -> String:
+	match LevelDatabase.mode_of(level_id):
+		"daily":
+			return ""
+		"invasion":
+			return next_invasion_level(level_id)
+		"conquest":
+			return LevelGenerator.conquest_id(LevelGenerator.conquest_index(level_id) + 1)
+		"ascension":
+			return next_ascension_level(level_id)
+		_:
+			return get_next_level(level_id)
 
 ## Nivel que carga la batalla sin perder el punto de la campaña
 func get_battle_level_id() -> String:

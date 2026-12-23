@@ -902,3 +902,16 @@ static func animate_modal_pop_out(modal: Control, on_complete: Callable = Callab
 		if on_complete.is_valid():
 			on_complete.call()
 	)
+
+## Dibuja el anillo dorado pulsante sobre un nodo seleccionado en los mapas del menú.
+static func draw_selection_ring(canvas: CanvasItem, center: Vector2, base_radius: float, pulse_time: float) -> void:
+	var r := base_radius + sin(pulse_time) * 3.0
+	canvas.draw_circle(center, r, Color(colors.gold, 0.14))
+	canvas.draw_arc(center, r, 0, TAU, 48, colors.gold, 4.0, true)
+
+## Devuelve true si el evento de entrada debe reactivar la animación en reposo.
+static func is_wake_input(event: InputEvent) -> bool:
+	return event is InputEventScreenDrag \
+		or (event is InputEventScreenTouch and event.pressed) \
+		or (event is InputEventMouseButton and event.pressed) \
+		or (event is InputEventKey and event.pressed)

@@ -6371,10 +6371,8 @@ func test_phase1_regressions() -> void:
 	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
 		DirAccess.remove_absolute(path + suffix)
 
-	# 3. FilledPolygon stroke & segment batching + Arrow strip indices
+	# 3. FilledPolygon stroke batching + Arrow strip indices
 	var poly := PackedVector2Array([Vector2(0, 0), Vector2(100, 0), Vector2(100, 100), Vector2(0, 0)])
-	var segs := FilledPolygon.polylines_to_segments([poly])
-	assert_equals(segs.size(), 6, "polylines_to_segments genera 2 vértices por segmento")
 	var stroke := FilledPolygon.build_stroke_batch([poly], 4.0)
 	assert_true(stroke != null and stroke.points.size() == 8 and stroke.indices.size() == 18, "build_stroke_batch genera malla triangulada exacta")
 	var strip_idx := BattleController._arrow_strip_indices(10)
@@ -6469,27 +6467,13 @@ func test_phase2_regressions() -> void:
 	GameManager._apply_save(saved)
 
 func test_phase3_regressions() -> void:
-	print("\n-> Test: Regresiones Fase 3 (ModeRegistry, GeoDatabase sin recurso retenido y AchievementDatabase O(1))")
-	# 1. ModeRegistry unifica detección, reglas y navegación de los 5 modos
-	assert_equals(ModeRegistry.mode_of("europe_1"), "campaign", "ModeRegistry identifica campaña")
-	assert_equals(ModeRegistry.mode_of("daily_20000"), "daily", "ModeRegistry identifica diario")
-	assert_equals(ModeRegistry.mode_of("conquest_3"), "conquest", "ModeRegistry identifica conquista")
-	assert_equals(ModeRegistry.mode_of("inv_iberia_1"), "invasion", "ModeRegistry identifica invasión")
-	assert_equals(ModeRegistry.mode_of(Ascension.level_id(Ascension.MIN_TIER, "europe_1")), "ascension", "ModeRegistry identifica ascensión")
-
-	assert_true(ModeRegistry.is_normalized("daily_20000"), "El desafío diario está normalizado")
-	assert_true(not ModeRegistry.is_normalized("europe_1"), "La campaña no está normalizada")
-	assert_true(not ModeRegistry.allows_landscape("daily_20000"), "El desafío diario fija tablero único")
-	assert_true(ModeRegistry.allows_landscape("europe_1"), "La campaña permite tablero horizontal")
-	assert_equals(ModeRegistry.exit_tab("daily_20000"), "challenges", "Salida de diario vuelve a Retos")
-	assert_equals(ModeRegistry.exit_tab("inv_iberia_1"), "invasion", "Salida de invasión vuelve a Invasiones")
-	assert_equals(ModeRegistry.exit_tab("europe_1"), "play", "Salida de campaña vuelve a Jugar")
-	assert_equals(ModeRegistry.next_button_key("inv_iberia_1", false), "next_front", "Botón siguiente frente en invasión")
-	assert_equals(ModeRegistry.next_button_key("inv_iberia_3", true), "next_region", "Botón siguiente región al completar invasión")
-	assert_equals(ModeRegistry.next_level_id("daily_20000", GameManager), "", "El desafío diario no tiene siguiente nivel secuencial")
-	assert_equals(ModeRegistry.next_level_id("conquest_3", GameManager), "conquest_4", "Conquista avanza al índice siguiente")
-	var flags := ModeRegistry.result_flags("inv_iberia_1")
-	assert_true(flags["is_invasion"] and not flags["is_daily_challenge"] and not flags["is_conquest"] and not flags["is_ascension"], "result_flags marca solo el modo activo")
+	print("\n-> Test: Regresiones Fase 3 (next_level_for, GeoDatabase sin recurso retenido y AchievementDatabase O(1))")
+	# 1. GameManager.next_level_for resuelve el siguiente nivel en todos los modos
+	assert_equals(GameManager.next_level_for("europe_1"), "europe_2", "next_level_for avanza en campaña")
+	assert_equals(GameManager.next_level_for("daily_20000"), "", "El desafío diario no tiene siguiente nivel secuencial")
+	assert_equals(GameManager.next_level_for("conquest_3"), "conquest_4", "next_level_for avanza en conquista")
+	assert_equals(GameManager.next_level_for("inv_iberia_1"), "inv_iberia_2", "next_level_for avanza en invasión")
+	assert_equals(GameManager.next_level_for(Ascension.level_id(Ascension.MIN_TIER, "europe_1")), Ascension.level_id(Ascension.MIN_TIER, "europe_2"), "next_level_for avanza en ascensión")
 
 	# 2. GeoDatabase carga desde FileAccess sin retener recurso JSON duplicado en ResourceLoader
 	assert_true(GeoDatabase.has_city("madrid"), "GeoDatabase carga ciudades correctamente desde FileAccess")

@@ -205,7 +205,7 @@ func _draw_map_overlay() -> void:
 	var nodes: PackedVector2Array = _map_layout["nodes"]
 	if index >= nodes.size():
 		return
-	RegionMapView.draw_selection_ring(_map_overlay, nodes[index], NODE_SIZE * 0.5 + 12.0, pulse_time)
+	UIThemeHelper.draw_selection_ring(_map_overlay, nodes[index], NODE_SIZE * 0.5 + 12.0, pulse_time)
 
 func _process(delta: float) -> void:
 	_animation_left -= delta
@@ -217,16 +217,16 @@ func _process(delta: float) -> void:
 		return
 	pulse_time = fmod(pulse_time + delta * 3.0, TAU)
 	_redraw_accum += delta
-	if _redraw_accum >= RegionMapView.REDRAW_INTERVAL:
+	if _redraw_accum >= 0.05:
 		_redraw_accum = 0.0
 		_map_overlay.queue_redraw()
 
 func _input(event: InputEvent) -> void:
-	if RegionMapView.is_wake_input(event):
+	if UIThemeHelper.is_wake_input(event):
 		_wake_animation()
 
 func _wake_animation() -> void:
-	_animation_left = RegionMapView.ACTIVE_ANIMATION_SECONDS
+	_animation_left = 5.0
 	set_process(not GameManager.settings["reduced_motion"])
 
 func _build_region_selector(continent_id: String) -> void:

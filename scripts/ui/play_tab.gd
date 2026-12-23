@@ -275,16 +275,16 @@ func _process(delta: float) -> void:
 	pulse_time += delta * 3.0
 	# La ruta no necesita 60 fps: 20 fps mantiene la animación y deja respirar al móvil.
 	_redraw_accum += delta
-	if _redraw_accum >= RegionMapView.REDRAW_INTERVAL:
+	if _redraw_accum >= 0.05:
 		_redraw_accum = 0.0
 		route_container.queue_redraw()
 
 func _input(event: InputEvent) -> void:
-	if RegionMapView.is_wake_input(event):
+	if UIThemeHelper.is_wake_input(event):
 		_wake_animation()
 
 func _wake_animation() -> void:
-	_animation_left = RegionMapView.ACTIVE_ANIMATION_SECONDS
+	_animation_left = 5.0
 	set_process(not GameManager.settings["reduced_motion"])
 
 ## Ids jugables del continente en el nivel de dificultad actual
@@ -512,7 +512,7 @@ func _draw_route() -> void:
 			route_container.draw_dashed_line(p1, p2, UIThemeHelper.colors.line, 3.0, 12.0)
 	var selected := level_ids.find(selected_level_id)
 	if selected >= 0:
-		RegionMapView.draw_selection_ring(route_container, _node_positions[selected], NODE_SIZE * 0.5 + 14.0, pulse_time)
+		UIThemeHelper.draw_selection_ring(route_container, _node_positions[selected], NODE_SIZE * 0.5 + 14.0, pulse_time)
 
 func _on_prev_continent() -> void:
 	_change_continent(-1)

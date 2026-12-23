@@ -44,45 +44,46 @@ func _can_refresh_upgrades_in_place() -> bool:
 
 func _refresh_upgrades_in_place() -> void:
 	var rec_id := GameManager.recommended_combat_upgrade(true) if GameManager.can_suggest_combat_upgrade() else ""
-	var max_level := GameManager.MAX_UPGRADE_LEVEL
 	for id in _upgrade_ids:
-		var w: Dictionary = _upgrade_widgets[id]
-		var cfg: Dictionary = UPGRADES[id]
-		var tint: Color = UIThemeHelper.colors[cfg["color"]]
-		var level: int = GameManager.upgrades.get(id, 0)
-		var step: int = GameManager.UPGRADES[id]["step"]
-		var fmt := "+%d%%" if cfg["percent"] else "+%d"
-		var effect := fmt % (level * step)
-		if level < max_level:
-			effect += "  ›  " + fmt % ((level + 1) * step)
-		effect += " " + LocaleStrings.text("upg_%s_unit" % id)
-		(w["subtitle"] as Label).text = effect
-		var recommended: bool = id == rec_id
-		var badge_lbl := w["badge_label"] as Label
-		if badge_lbl != null:
-			badge_lbl.text = LocaleStrings.text("recommended") if recommended else LocaleStrings.text("level_short") % [level, max_level]
-			badge_lbl.add_theme_color_override("font_color", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
-		var badge_icon := w["badge_icon"] as TextureRect
-		if badge_icon != null:
-			badge_icon.visible = recommended
-		var pips: Array = w["pips"]
-		for i in pips.size():
-			(pips[i] as Panel).add_theme_stylebox_override("panel", UIThemeHelper.box(tint if i < level else UIThemeHelper.colors.surface_2, 999, 0))
-		var buy: Button = w["buy"]
-		var hint: Label = w["hint"]
-		if level < max_level:
-			var cost := GameManager.get_upgrade_cost(id)
-			buy.text = str(cost)
-			UIThemeHelper.set_icon(buy, "coin")
-			buy.disabled = GameManager.coins < cost
-			hint.text = LocaleStrings.text("missing_gold") % (cost - GameManager.coins) if buy.disabled else ""
-			buy.accessibility_description = hint.text if hint.text != "" else LocaleStrings.text("accessibility_price") % cost
-		else:
-			buy.text = LocaleStrings.text("max")
-			buy.icon = null
-			buy.disabled = true
-			hint.text = LocaleStrings.text("upgrade_maxed")
-			buy.accessibility_description = LocaleStrings.text("upgrade_maxed")
+		_refresh_upgrade_card(id, rec_id)
+
+func _refresh_upgrade_card(id: String, rec_id: String) -> void:
+	var w: Dictionary = _upgrade_widgets[id]
+	var cfg: Dictionary = UPGRADES[id]
+	var tint: Color = UIThemeHelper.colors[cfg["color"]]
+	var level: int = GameManager.upgrades.get(id, 0)
+	var max_level := GameManager.MAX_UPGRADE_LEVEL
+	var step: int = GameManager.UPGRADES[id]["step"]
+	var fmt := "+%d%%" if cfg["percent"] else "+%d"
+	var effect := fmt % (level * step)
+	if level < max_level:
+		effect += "  ›  " + fmt % ((level + 1) * step)
+	effect += " " + LocaleStrings.text("upg_%s_unit" % id)
+	(w["subtitle"] as Label).text = effect
+	var recommended: bool = id == rec_id
+	if w["badge_label"] != null:
+		(w["badge_label"] as Label).text = LocaleStrings.text("recommended") if recommended else LocaleStrings.text("level_short") % [level, max_level]
+		(w["badge_label"] as Label).add_theme_color_override("font_color", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
+	if w["badge_icon"] != null:
+		(w["badge_icon"] as TextureRect).visible = recommended
+	var pips: Array = w["pips"]
+	for i in pips.size():
+		(pips[i] as Panel).add_theme_stylebox_override("panel", UIThemeHelper.box(tint if i < level else UIThemeHelper.colors.surface_2, 999, 0))
+	var buy: Button = w["buy"]
+	var hint: Label = w["hint"]
+	if level < max_level:
+		var cost := GameManager.get_upgrade_cost(id)
+		buy.text = str(cost)
+		UIThemeHelper.set_icon(buy, "coin")
+		buy.disabled = GameManager.coins < cost
+		hint.text = LocaleStrings.text("missing_gold") % (cost - GameManager.coins) if buy.disabled else ""
+		buy.accessibility_description = hint.text if hint.text != "" else LocaleStrings.text("accessibility_price") % cost
+	else:
+		buy.text = LocaleStrings.text("max")
+		buy.icon = null
+		buy.disabled = true
+		hint.text = LocaleStrings.text("upgrade_maxed")
+		buy.accessibility_description = LocaleStrings.text("upgrade_maxed")
 
 func _build() -> void:
 	_upgrade_widgets.clear()
@@ -105,8 +106,9 @@ func _build() -> void:
 		else:
 			content.add_child(UIThemeHelper.paragraph(LocaleStrings.text("upgrades_sub")))
 		_upgrade_ids = GameManager.available_upgrades()
+		var rec_id := GameManager.recommended_combat_upgrade(true) if GameManager.can_suggest_combat_upgrade() else ""
 		for id in _upgrade_ids:
-			content.add_child(_upgrade_card(id))
+			content.add_child(_upgrade_card(id, rec_id))
 	else:
 		content.add_child(UIThemeHelper.paragraph(LocaleStrings.text("looks_sub")))
 		for category in CosmeticsDatabase.CATEGORIES:
@@ -128,74 +130,52 @@ func _segments() -> Control:
 			scroll_vertical = 0
 			rebuild(), "Segment")
 
-func _upgrade_card(id: String) -> PanelContainer:
+func _upgrade_card(id: String, rec_id: String) -> PanelContainer:
 	var cfg: Dictionary = UPGRADES[id]
 	var tint: Color = UIThemeHelper.colors[cfg["color"]]
-	var level: int = GameManager.upgrades.get(id, 0)
-	var max_level := GameManager.MAX_UPGRADE_LEVEL
-	var step: int = GameManager.UPGRADES[id]["step"]
-	var fmt := "+%d%%" if cfg["percent"] else "+%d"
 	var card := PanelContainer.new()
 	card.name = "UpgradeCard_" + id
 	card.theme_type_variation = "CompactCard"
 	var column := UIThemeHelper.vbox(14)
 	card.add_child(column)
 
-	# Efecto actual › siguiente, p. ej. "+10  ›  +15 tropas al empezar"
-	var effect := fmt % (level * step)
-	if level < max_level:
-		effect += "  ›  " + fmt % ((level + 1) * step)
-	effect += " " + LocaleStrings.text("upg_%s_unit" % id)
-	# La mejora más barata se recomienda: siempre hay un siguiente paso claro
-	var recommended := GameManager.can_suggest_combat_upgrade() and id == GameManager.recommended_combat_upgrade(true)
-	var badge := UIThemeHelper.chip(LocaleStrings.text("recommended") if recommended else LocaleStrings.text("level_short") % [level, max_level],
-		"star", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
-	var badge_icon := badge.find_children("*", "TextureRect", true, false)
-	var badge_icon_node: TextureRect = badge_icon[0] if not badge_icon.is_empty() else null
-	if badge_icon_node != null:
-		badge_icon_node.visible = recommended
+	var badge := UIThemeHelper.chip("", "star", UIThemeHelper.colors.text)
+	var badge_icons := badge.find_children("*", "TextureRect", true, false)
 	var badge_labels := badge.find_children("*", "Label", true, false)
-	var badge_label_node: Label = badge_labels[0] if not badge_labels.is_empty() else null
 	var row := UIThemeHelper.item_row(UIThemeHelper.round_badge(Icons.rect(cfg["icon"], 52, tint), tint),
-		LocaleStrings.text("upg_" + id), effect, badge)
+		LocaleStrings.text("upg_" + id), " ", badge)
 	column.add_child(row)
-	var subtitle_labels := row.find_children("*", "Label", true, false)
-	var subtitle_node: Label = subtitle_labels[1] if subtitle_labels.size() >= 2 else null
+	var row_labels := row.find_children("*", "Label", true, false)
 
 	var pips := UIThemeHelper.hbox(6)
 	var pip_nodes: Array[Panel] = []
-	for i in max_level:
+	for i in GameManager.MAX_UPGRADE_LEVEL:
 		var pip := Panel.new()
 		pip.custom_minimum_size = Vector2(0, 12)
 		pip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		pip.add_theme_stylebox_override("panel", UIThemeHelper.box(tint if i < level else UIThemeHelper.colors.surface_2, 999, 0))
 		pips.add_child(pip)
 		pip_nodes.append(pip)
 	column.add_child(pips)
 
 	var bottom := UIThemeHelper.hbox(16)
-	var hint := UIThemeHelper.paragraph(LocaleStrings.text("upgrade_maxed"))
+	var hint := UIThemeHelper.paragraph("")
 	hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	bottom.add_child(hint)
-	var buy := UIThemeHelper.button(LocaleStrings.text("max"), "GoldButton")
+	var buy := UIThemeHelper.button("", "GoldButton")
 	buy.custom_minimum_size.x = 240
-	buy.disabled = true
 	buy.accessibility_name = LocaleStrings.text("upgrade_named") % LocaleStrings.text("upg_" + id)
-	buy.accessibility_description = LocaleStrings.text("upgrade_maxed")
-	if level < max_level:
-		var cost := GameManager.get_upgrade_cost(id)
-		buy.text = str(cost)
-		UIThemeHelper.set_icon(buy, "coin")
-		buy.disabled = GameManager.coins < cost
-		hint.text = LocaleStrings.text("missing_gold") % (cost - GameManager.coins) if buy.disabled else ""
-		buy.accessibility_description = hint.text if hint.text != "" else LocaleStrings.text("accessibility_price") % cost
-		buy.pressed.connect(_buy_upgrade.bind(id))
+	buy.pressed.connect(_buy_upgrade.bind(id))
 	bottom.add_child(buy)
 	column.add_child(bottom)
+
 	_upgrade_widgets[id] = {
-		"card": card, "subtitle": subtitle_node, "badge_label": badge_label_node,
-		"badge_icon": badge_icon_node, "pips": pip_nodes, "buy": buy, "hint": hint,
+		"card": card,
+		"subtitle": row_labels[1] if row_labels.size() >= 2 else null,
+		"badge_label": badge_labels[0] if not badge_labels.is_empty() else null,
+		"badge_icon": badge_icons[0] if not badge_icons.is_empty() else null,
+		"pips": pip_nodes, "buy": buy, "hint": hint,
 	}
+	_refresh_upgrade_card(id, rec_id)
 	return card
 
 ## La compra emite coins_updated, que actualiza las tarjetas en sitio y el saldo de la cabecera

@@ -73,26 +73,6 @@ static func build_all(polys: Array) -> Array[FilledPolygon]:
 		out.assign([FilledPolygon.new(points, indices)])
 	return out
 
-## Flattens an array of polylines into pairs of endpoints for a single draw_multiline() call.
-static func polylines_to_segments(lines: Array) -> PackedVector2Array:
-	var seg_count := 0
-	for line in lines:
-		if line is PackedVector2Array and line.size() >= 2:
-			seg_count += line.size() - 1
-	var out := PackedVector2Array()
-	if seg_count == 0:
-		return out
-	out.resize(seg_count * 2)
-	var k := 0
-	for line in lines:
-		if not (line is PackedVector2Array) or line.size() < 2:
-			continue
-		for i in line.size() - 1:
-			out[k] = line[i]
-			out[k + 1] = line[i + 1]
-			k += 2
-	return out
-
 ## Builds a single triangulated stroke mesh for an array of polylines (miter-clamped joins).
 static func build_stroke_batch(lines: Array, width: float) -> FilledPolygon:
 	var half_w := width * 0.5
