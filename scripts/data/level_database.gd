@@ -19,15 +19,7 @@ static func get_continents() -> Array[Dictionary]:
 	return CONTINENTS
 
 static func mode_of(level_id: String) -> String:
-	if DailyRewards.is_challenge(level_id):
-		return "daily"
-	if LevelGenerator.is_conquest(level_id):
-		return "conquest"
-	if InvasionDatabase.is_invasion(level_id):
-		return "invasion"
-	if Ascension.is_ascension(level_id):
-		return "ascension"
-	return "campaign"
+	return ModeRegistry.mode_of(level_id)
 
 ## Nombre del continente en el idioma actual
 static func continent_name(continent_id: String) -> String:

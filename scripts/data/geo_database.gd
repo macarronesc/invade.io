@@ -20,11 +20,14 @@ static func _ensure_loaded() -> void:
 	if _loaded:
 		return
 	_loaded = true
-	var res = load(DATA_PATH)
-	if not res is JSON or not res.data is Dictionary:
+	if not FileAccess.file_exists(DATA_PATH):
 		push_warning("Geography data missing or invalid: " + DATA_PATH)
 		return
-	var data: Dictionary = res.data
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(DATA_PATH))
+	if not parsed is Dictionary:
+		push_warning("Geography data missing or invalid: " + DATA_PATH)
+		return
+	var data: Dictionary = parsed
 	for flat in data.get("land", []):
 		var poly := _to_points(flat)
 		_land.append(poly)

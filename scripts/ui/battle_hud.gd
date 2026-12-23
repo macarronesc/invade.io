@@ -1145,42 +1145,21 @@ func _on_retry_pressed() -> void:
 	_leave_battle()
 
 func _on_next_level_pressed() -> void:
-	if LevelDatabase.mode_of(battle_controller.level_id) == "invasion":
-		var next_invasion := GameManager.next_invasion_level(battle_controller.level_id)
-		if next_invasion == "":
-			_on_map_pressed()
-			return
-		GameManager.play_level(next_invasion)
-		_leave_battle()
-		return
-	if LevelDatabase.mode_of(battle_controller.level_id) == "conquest":
-		GameManager.play_conquest(LevelGenerator.conquest_index(battle_controller.level_id) + 1)
-		_leave_battle()
-		return
-	if LevelDatabase.mode_of(battle_controller.level_id) == "ascension":
-		var next_ascension := GameManager.next_ascension_level(battle_controller.level_id)
-		if next_ascension == "":
-			_on_map_pressed()
-			return
-		GameManager.play_level(next_ascension)
-		_leave_battle()
-		return
-	var next_id = GameManager.get_next_level(battle_controller.level_id)
+	var next_id := ModeRegistry.next_level_id(battle_controller.level_id, GameManager)
 	if next_id == "":
 		_on_map_pressed()
 		return
-	GameManager.play_level(next_id)
+	if ModeRegistry.mode_of(battle_controller.level_id) == "conquest":
+		GameManager.play_conquest(LevelGenerator.conquest_index(next_id))
+	else:
+		GameManager.play_level(next_id)
 	_leave_battle()
 
 ## Sección del menú a la que se vuelve: diario a Retos, invasión a Invasiones, resto a Jugar
 func exit_tab() -> String:
 	if not is_instance_valid(battle_controller):
 		return "play"
-	if LevelDatabase.mode_of(battle_controller.level_id) == "daily":
-		return "challenges"
-	if LevelDatabase.mode_of(battle_controller.level_id) == "invasion":
-		return "invasion"
-	return "play"
+	return ModeRegistry.exit_tab(battle_controller.level_id)
 
 func _on_map_pressed() -> void:
 	MainMenuUI.next_tab = exit_tab()

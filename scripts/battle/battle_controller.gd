@@ -127,7 +127,7 @@ func _is_landscape() -> bool:
 ## its single board so times stay comparable between players.
 func _on_view_resized() -> void:
 	var landscape := _is_landscape()
-	if landscape != (map_rect.size.x > map_rect.size.y) and not level_id.is_empty() and LevelDatabase.mode_of(level_id) != "daily":
+	if landscape != (map_rect.size.x > map_rect.size.y) and not level_id.is_empty() and ModeRegistry.allows_landscape(level_id):
 		_relayout(landscape)
 	_fit_camera()
 
@@ -190,9 +190,9 @@ func load_level(p_level_id: String) -> void:
 	level_id = p_level_id
 	_max_speed = float(GameManager.settings["speed"])
 	# El desafío diario se compara entre jugadores: se juega sin mejoras de combate
-	GameManager.normalized_battle = LevelDatabase.mode_of(level_id) == "daily"
+	GameManager.normalized_battle = ModeRegistry.is_normalized(level_id)
 	# El tablero se monta en la orientación de la pantalla al entrar; si luego gira, la cámara lo reencaja
-	var landscape := is_inside_tree() and _is_landscape() and LevelDatabase.mode_of(level_id) != "daily"
+	var landscape := is_inside_tree() and _is_landscape() and ModeRegistry.allows_landscape(level_id)
 	level_data = LevelDatabase.get_level_data(level_id, landscape)
 	map_rect = level_data.get("map_rect", LevelGenerator.MAP_RECT)
 	target_time = level_data.get("target_time", 45.0)
@@ -823,18 +823,16 @@ func objective_text() -> String:
 	return LocaleStrings.text(level_data["objective"]) % maxi(0, seconds)
 
 func _battle_result(outcome: String) -> Dictionary:
-	return {
+	var result := {
 		"level_id": level_id,
 		"outcome": outcome,
 		"time": battle_time,
 		"speed": _max_speed,
 		"captures": _captured_bases.size(),
 		"gold": defeat_gold if outcome == "loss" else 0,
-		"is_daily_challenge": LevelDatabase.mode_of(level_id) == "daily",
-		"is_conquest": LevelDatabase.mode_of(level_id) == "conquest",
-		"is_invasion": LevelDatabase.mode_of(level_id) == "invasion",
-		"is_ascension": LevelDatabase.mode_of(level_id) == "ascension",
 	}
+	result.merge(ModeRegistry.result_flags(level_id))
+	return result
 
 func _trigger_defeat() -> void:
 	if is_game_over:

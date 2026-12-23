@@ -267,7 +267,7 @@ func recommended_combat_upgrade(affordable_only: bool = false) -> String:
 	return ""
 
 func can_suggest_combat_upgrade() -> bool:
-	return LevelDatabase.mode_of(get_battle_level_id()) != "daily" and recommended_combat_upgrade(true) != ""
+	return ModeRegistry.allows_upgrade_hint(get_battle_level_id()) and recommended_combat_upgrade(true) != ""
 
 ## Primera compra guiada: aún no ha mejorado nada y ya puede permitírselo
 func should_suggest_first_upgrade() -> bool:

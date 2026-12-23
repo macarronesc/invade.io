@@ -391,6 +391,7 @@ func run_all_tests() -> void:
 	test_phase0_regressions()
 	test_phase1_regressions()
 	test_phase2_regressions()
+	test_phase3_regressions()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6466,6 +6467,40 @@ func test_phase2_regressions() -> void:
 	army_tab.free()
 
 	GameManager._apply_save(saved)
+
+func test_phase3_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 3 (ModeRegistry, GeoDatabase sin recurso retenido y AchievementDatabase O(1))")
+	# 1. ModeRegistry unifica detección, reglas y navegación de los 5 modos
+	assert_equals(ModeRegistry.mode_of("europe_1"), "campaign", "ModeRegistry identifica campaña")
+	assert_equals(ModeRegistry.mode_of("daily_20000"), "daily", "ModeRegistry identifica diario")
+	assert_equals(ModeRegistry.mode_of("conquest_3"), "conquest", "ModeRegistry identifica conquista")
+	assert_equals(ModeRegistry.mode_of("inv_iberia_1"), "invasion", "ModeRegistry identifica invasión")
+	assert_equals(ModeRegistry.mode_of(Ascension.level_id(Ascension.MIN_TIER, "europe_1")), "ascension", "ModeRegistry identifica ascensión")
+
+	assert_true(ModeRegistry.is_normalized("daily_20000"), "El desafío diario está normalizado")
+	assert_true(not ModeRegistry.is_normalized("europe_1"), "La campaña no está normalizada")
+	assert_true(not ModeRegistry.allows_landscape("daily_20000"), "El desafío diario fija tablero único")
+	assert_true(ModeRegistry.allows_landscape("europe_1"), "La campaña permite tablero horizontal")
+	assert_equals(ModeRegistry.exit_tab("daily_20000"), "challenges", "Salida de diario vuelve a Retos")
+	assert_equals(ModeRegistry.exit_tab("inv_iberia_1"), "invasion", "Salida de invasión vuelve a Invasiones")
+	assert_equals(ModeRegistry.exit_tab("europe_1"), "play", "Salida de campaña vuelve a Jugar")
+	assert_equals(ModeRegistry.next_button_key("inv_iberia_1", false), "next_front", "Botón siguiente frente en invasión")
+	assert_equals(ModeRegistry.next_button_key("inv_iberia_3", true), "next_region", "Botón siguiente región al completar invasión")
+	assert_equals(ModeRegistry.next_level_id("daily_20000", GameManager), "", "El desafío diario no tiene siguiente nivel secuencial")
+	assert_equals(ModeRegistry.next_level_id("conquest_3", GameManager), "conquest_4", "Conquista avanza al índice siguiente")
+	var flags := ModeRegistry.result_flags("inv_iberia_1")
+	assert_true(flags["is_invasion"] and not flags["is_daily_challenge"] and not flags["is_conquest"] and not flags["is_ascension"], "result_flags marca solo el modo activo")
+
+	# 2. GeoDatabase carga desde FileAccess sin retener recurso JSON duplicado en ResourceLoader
+	assert_true(GeoDatabase.has_city("madrid"), "GeoDatabase carga ciudades correctamente desde FileAccess")
+	assert_true(GeoDatabase.get_land().size() > 0, "GeoDatabase carga polígonos de tierra")
+	assert_true(GeoDatabase.get_borders().size() > 0, "GeoDatabase carga fronteras")
+	assert_true(not ResourceLoader.has_cached(GeoDatabase.DATA_PATH), "GeoDatabase no retiene el recurso JSON crudo en ResourceLoader")
+
+	# 3. AchievementDatabase.get_by_id usa caché O(1) con resultados exactos
+	assert_equals(AchievementDatabase.get_by_id("first_victory").get("reward", 0), 50, "AchievementDatabase.get_by_id devuelve logro válido")
+	assert_true(AchievementDatabase.get_by_id("nonexistent_achievement_id").is_empty(), "AchievementDatabase.get_by_id devuelve vacío si no existe")
+
 
 
 
