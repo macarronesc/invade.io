@@ -61,7 +61,9 @@ func _ready() -> void:
 	_player.volume_db = -2.0
 	add_child(_player)
 	apply_volumes()
-	# Restaurar una copia puede cambiar el silencio: la música en curso debe seguirlo.
+	EventBus.audio_settings_changed.connect(apply_volumes)
+	# Restaurar una copia puede cambiar volumen o silencio: el audio debe seguirlo sin acoplar GameManager.
+	EventBus.save_replaced.connect(apply_volumes)
 	EventBus.save_replaced.connect(_refresh_music)
 	if DisplayServer.get_name() != "headless":
 		_player.play()

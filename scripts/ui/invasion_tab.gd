@@ -205,9 +205,7 @@ func _draw_map_overlay() -> void:
 	var nodes: PackedVector2Array = _map_layout["nodes"]
 	if index >= nodes.size():
 		return
-	var radius := NODE_SIZE * 0.5 + 12.0 + sin(pulse_time) * 3.0
-	_map_overlay.draw_circle(nodes[index], radius, Color(UIThemeHelper.colors.gold, 0.14))
-	_map_overlay.draw_arc(nodes[index], radius, 0, TAU, 44, UIThemeHelper.colors.gold, 4.0, true)
+	RegionMapView.draw_selection_ring(_map_overlay, nodes[index], NODE_SIZE * 0.5 + 12.0, pulse_time)
 
 func _process(delta: float) -> void:
 	_animation_left -= delta
@@ -219,17 +217,16 @@ func _process(delta: float) -> void:
 		return
 	pulse_time = fmod(pulse_time + delta * 3.0, TAU)
 	_redraw_accum += delta
-	if _redraw_accum >= 0.05:
+	if _redraw_accum >= RegionMapView.REDRAW_INTERVAL:
 		_redraw_accum = 0.0
 		_map_overlay.queue_redraw()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventScreenDrag or (event is InputEventScreenTouch and event.pressed) \
-			or (event is InputEventMouseButton and event.pressed) or (event is InputEventKey and event.pressed):
+	if RegionMapView.is_wake_input(event):
 		_wake_animation()
 
 func _wake_animation() -> void:
-	_animation_left = 5.0
+	_animation_left = RegionMapView.ACTIVE_ANIMATION_SECONDS
 	set_process(not GameManager.settings["reduced_motion"])
 
 func _build_region_selector(continent_id: String) -> void:

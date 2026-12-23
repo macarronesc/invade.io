@@ -16,12 +16,77 @@ const UPGRADES := {
 
 var return_to_battle := false
 var section := "upgrades"
+var _upgrade_widgets: Dictionary = {}
+var _upgrade_ids: Array = []
+var _upgrade_first_banner := false
 
 func _ready() -> void:
 	EventBus.cosmetics_changed.connect(request_rebuild)
 	super()
 
+func _on_coins_updated(_total_coins: int) -> void:
+	if section == "upgrades" and _can_refresh_upgrades_in_place():
+		_refresh_upgrades_in_place()
+	else:
+		rebuild()
+
+func _can_refresh_upgrades_in_place() -> bool:
+	if _upgrade_widgets.is_empty():
+		return false
+	if GameManager.should_suggest_first_upgrade() != _upgrade_first_banner:
+		return false
+	if GameManager.available_upgrades() != _upgrade_ids:
+		return false
+	for id in _upgrade_ids:
+		if not _upgrade_widgets.has(id) or not is_instance_valid(_upgrade_widgets[id]["card"]):
+			return false
+	return true
+
+func _refresh_upgrades_in_place() -> void:
+	var rec_id := GameManager.recommended_combat_upgrade(true) if GameManager.can_suggest_combat_upgrade() else ""
+	var max_level := GameManager.MAX_UPGRADE_LEVEL
+	for id in _upgrade_ids:
+		var w: Dictionary = _upgrade_widgets[id]
+		var cfg: Dictionary = UPGRADES[id]
+		var tint: Color = UIThemeHelper.colors[cfg["color"]]
+		var level: int = GameManager.upgrades.get(id, 0)
+		var step: int = GameManager.UPGRADES[id]["step"]
+		var fmt := "+%d%%" if cfg["percent"] else "+%d"
+		var effect := fmt % (level * step)
+		if level < max_level:
+			effect += "  ›  " + fmt % ((level + 1) * step)
+		effect += " " + LocaleStrings.text("upg_%s_unit" % id)
+		(w["subtitle"] as Label).text = effect
+		var recommended: bool = id == rec_id
+		var badge_lbl := w["badge_label"] as Label
+		if badge_lbl != null:
+			badge_lbl.text = LocaleStrings.text("recommended") if recommended else LocaleStrings.text("level_short") % [level, max_level]
+			badge_lbl.add_theme_color_override("font_color", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
+		var badge_icon := w["badge_icon"] as TextureRect
+		if badge_icon != null:
+			badge_icon.visible = recommended
+		var pips: Array = w["pips"]
+		for i in pips.size():
+			(pips[i] as Panel).add_theme_stylebox_override("panel", UIThemeHelper.box(tint if i < level else UIThemeHelper.colors.surface_2, 999, 0))
+		var buy: Button = w["buy"]
+		var hint: Label = w["hint"]
+		if level < max_level:
+			var cost := GameManager.get_upgrade_cost(id)
+			buy.text = str(cost)
+			UIThemeHelper.set_icon(buy, "coin")
+			buy.disabled = GameManager.coins < cost
+			hint.text = LocaleStrings.text("missing_gold") % (cost - GameManager.coins) if buy.disabled else ""
+			buy.accessibility_description = hint.text if hint.text != "" else LocaleStrings.text("accessibility_price") % cost
+		else:
+			buy.text = LocaleStrings.text("max")
+			buy.icon = null
+			buy.disabled = true
+			hint.text = LocaleStrings.text("upgrade_maxed")
+			buy.accessibility_description = LocaleStrings.text("upgrade_maxed")
+
 func _build() -> void:
+	_upgrade_widgets.clear()
+	_upgrade_ids.clear()
 	UIThemeHelper.section(content, LocaleStrings.text("tab_army"))
 	if return_to_battle:
 		var retry := UIThemeHelper.card(content)
@@ -32,13 +97,15 @@ func _build() -> void:
 		retry.add_child(go)
 	content.add_child(_segments())
 	if section == "upgrades":
-		if GameManager.should_suggest_first_upgrade():
+		_upgrade_first_banner = GameManager.should_suggest_first_upgrade()
+		if _upgrade_first_banner:
 			var first := UIThemeHelper.card(content, "CompactCard", 8)
 			first.add_child(UIThemeHelper.label(LocaleStrings.text("first_upgrade"), "Heading", UIThemeHelper.colors.gold))
 			first.add_child(UIThemeHelper.paragraph(LocaleStrings.text("first_upgrade_sub")))
 		else:
 			content.add_child(UIThemeHelper.paragraph(LocaleStrings.text("upgrades_sub")))
-		for id in GameManager.available_upgrades():
+		_upgrade_ids = GameManager.available_upgrades()
+		for id in _upgrade_ids:
 			content.add_child(_upgrade_card(id))
 	else:
 		content.add_child(UIThemeHelper.paragraph(LocaleStrings.text("looks_sub")))
@@ -82,17 +149,28 @@ func _upgrade_card(id: String) -> PanelContainer:
 	# La mejora más barata se recomienda: siempre hay un siguiente paso claro
 	var recommended := GameManager.can_suggest_combat_upgrade() and id == GameManager.recommended_combat_upgrade(true)
 	var badge := UIThemeHelper.chip(LocaleStrings.text("recommended") if recommended else LocaleStrings.text("level_short") % [level, max_level],
-		"star" if recommended else "", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
-	column.add_child(UIThemeHelper.item_row(UIThemeHelper.round_badge(Icons.rect(cfg["icon"], 52, tint), tint),
-		LocaleStrings.text("upg_" + id), effect, badge))
+		"star", UIThemeHelper.colors.gold if recommended else UIThemeHelper.colors.text)
+	var badge_icon := badge.find_children("*", "TextureRect", true, false)
+	var badge_icon_node: TextureRect = badge_icon[0] if not badge_icon.is_empty() else null
+	if badge_icon_node != null:
+		badge_icon_node.visible = recommended
+	var badge_labels := badge.find_children("*", "Label", true, false)
+	var badge_label_node: Label = badge_labels[0] if not badge_labels.is_empty() else null
+	var row := UIThemeHelper.item_row(UIThemeHelper.round_badge(Icons.rect(cfg["icon"], 52, tint), tint),
+		LocaleStrings.text("upg_" + id), effect, badge)
+	column.add_child(row)
+	var subtitle_labels := row.find_children("*", "Label", true, false)
+	var subtitle_node: Label = subtitle_labels[1] if subtitle_labels.size() >= 2 else null
 
 	var pips := UIThemeHelper.hbox(6)
+	var pip_nodes: Array[Panel] = []
 	for i in max_level:
 		var pip := Panel.new()
 		pip.custom_minimum_size = Vector2(0, 12)
 		pip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pip.add_theme_stylebox_override("panel", UIThemeHelper.box(tint if i < level else UIThemeHelper.colors.surface_2, 999, 0))
 		pips.add_child(pip)
+		pip_nodes.append(pip)
 	column.add_child(pips)
 
 	var bottom := UIThemeHelper.hbox(16)
@@ -114,9 +192,13 @@ func _upgrade_card(id: String) -> PanelContainer:
 		buy.pressed.connect(_buy_upgrade.bind(id))
 	bottom.add_child(buy)
 	column.add_child(bottom)
+	_upgrade_widgets[id] = {
+		"card": card, "subtitle": subtitle_node, "badge_label": badge_label_node,
+		"badge_icon": badge_icon_node, "pips": pip_nodes, "buy": buy, "hint": hint,
+	}
 	return card
 
-## La compra emite coins_updated, que redibuja la sección y el saldo de la cabecera
+## La compra emite coins_updated, que actualiza las tarjetas en sitio y el saldo de la cabecera
 func _buy_upgrade(upgrade_id: String) -> void:
 	if GameManager.buy_upgrade(upgrade_id):
 		AudioManager.play_troop_absorb(true)

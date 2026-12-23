@@ -144,8 +144,7 @@ var _save_batch_depth := 0
 var _save_requested := false
 var _save_scheduled := false
 var _save_timer: Timer
-var _last_saved_text := ""
-var _last_saved_path := ""
+var _storage := SaveStorage.new()
 var _conquered_city_set: Dictionary = {}
 const SAVE_DELAY := 0.5
 
@@ -971,7 +970,7 @@ func set_setting(key: String, value: Variant, immediate_save: bool = true) -> vo
 	else:
 		settings[key] = _setting_number(key, value)
 	if key in ["volume", "music_volume"]:
-		AudioManager.apply_volumes()
+		EventBus.audio_settings_changed.emit()
 	if key in ["share_analytics", "share_crashes"]:
 		var privacy_error := _write_privacy_settings()
 		if privacy_error != OK:
@@ -1138,42 +1137,7 @@ func _save_game_files() -> Error:
 		_save_requested = true
 		return OK
 	var text := JSON.stringify(save_data())
-	if FileAccess.file_exists(save_path):
-		var disk_text := FileAccess.get_file_as_string(save_path)
-		if _last_saved_path == save_path and not _last_saved_text.is_empty() and disk_text == _last_saved_text:
-			if disk_text == text:
-				return _set_save_status(OK)
-			var error := _write_save_text(save_path + ".previous", disk_text)
-			if error != OK:
-				return _set_save_status(error)
-		else:
-			var previous := _read_save(save_path)
-			if previous["error"] == ERR_UNAVAILABLE:
-				return _set_save_status(ERR_UNAVAILABLE)
-			if previous["error"] == OK:
-				# Compare the serialized bytes: parsing JSON turns integers into floats.
-				if previous["text"] == text:
-					_last_saved_text = text
-					_last_saved_path = save_path
-					return _set_save_status(OK)
-				var error := _write_save_text(save_path + ".previous", previous["text"])
-				if error != OK:
-					return _set_save_status(error)
-			elif previous["error"] in [ERR_PARSE_ERROR, ERR_INVALID_DATA]:
-				# Preserve mid-session corrupted file without permanently blocking future saves.
-				var corrupt_path := save_path + ".corrupt"
-				if FileAccess.file_exists(corrupt_path):
-					corrupt_path += ".%d" % Time.get_ticks_usec()
-				var rename_err := DirAccess.rename_absolute(save_path, corrupt_path)
-				if rename_err != OK:
-					return _set_save_status(rename_err)
-			else:
-				return _set_save_status(previous["error"])
-	var write_err := _write_save_text(save_path, text)
-	if write_err == OK:
-		_last_saved_text = text
-		_last_saved_path = save_path
-	return _set_save_status(write_err)
+	return _set_save_status(_storage.commit_save(save_path, text, SAVE_VERSION, _write_save_text))
 
 func _set_save_status(error: Error) -> Error:
 	if save_error != error:
@@ -1183,71 +1147,26 @@ func _set_save_status(error: Error) -> Error:
 
 ## Privacy choices live beside the save so an older `.previous` copy cannot undo them.
 func privacy_path() -> String:
-	return save_path + ".privacy.json"
+	return SaveStorage.privacy_path_for(save_path)
 
 func _write_privacy_settings() -> Error:
-	var error := _write_save_text(privacy_path(), JSON.stringify({
-		"share_analytics": bool(settings["share_analytics"]),
-		"share_crashes": bool(settings["share_crashes"]),
-	}))
+	var error := SaveStorage.write_privacy(save_path, settings, _write_save_text)
 	_privacy_dirty = error != OK # Se reintenta en el siguiente guardado.
 	return error
 
 func _load_privacy_settings() -> void:
-	var file := FileAccess.open(privacy_path(), FileAccess.READ)
-	if not file:
-		return
-	if file.get_length() > 4096:
-		return
-	var json := JSON.new()
-	if json.parse(file.get_as_text()) != OK or not json.data is Dictionary:
-		return
-	var saved: Dictionary = json.data
-	for key in ["share_analytics", "share_crashes"]:
-		# Si las dos copias discrepan (p. ej. falló una escritura), gana la opción más privada.
-		if saved.get(key) is bool:
-			settings[key] = settings[key] and saved[key]
+	SaveStorage.apply_privacy_sidecar(save_path, settings)
 
 ## La carga local acepta campos antiguos; la importación exige además la estructura del juego.
 func _read_save(path: String) -> Dictionary:
-	var file := FileAccess.open(path, FileAccess.READ)
-	if not file:
-		return {"error": FileAccess.get_open_error()}
-	if file.get_length() > MAX_SAVE_BYTES:
-		return {"error": ERR_INVALID_DATA}
-	var json := JSON.new()
-	var text := file.get_as_text()
-	if json.parse(text) != OK or not json.data is Dictionary:
-		return {"error": ERR_PARSE_ERROR}
-	if json.data.has("version"):
-		var version: Variant = json.data["version"]
-		if not (version is int or version is float) or not is_finite(float(version)) or float(version) < 0.0 or float(version) != floorf(float(version)):
-			return {"error": ERR_INVALID_DATA}
-		if float(version) > SAVE_VERSION:
-			return {"error": ERR_UNAVAILABLE}
-	return {"error": OK, "data": json.data, "text": text}
+	return SaveStorage.read_save(path, SAVE_VERSION)
 
 ## También utilizado por la copia manual; nunca truncar el archivo de destino.
 func write_save(path: String, data: Dictionary) -> Error:
 	return _write_save_text(path, JSON.stringify(data))
 
 func _write_save_text(path: String, text: String) -> Error:
-	# Escritura atómica: un cierre inesperado a mitad de escritura no corrompe la partida
-	var tmp_path = path + ".tmp"
-	var file = FileAccess.open(tmp_path, FileAccess.WRITE)
-	if not file:
-		return FileAccess.get_open_error()
-	file.store_string(text)
-	file.flush()
-	var error := file.get_error()
-	file.close()
-	if error != OK:
-		DirAccess.remove_absolute(tmp_path)
-		return error
-	var rename_err := DirAccess.rename_absolute(tmp_path, path)
-	if rename_err != OK:
-		DirAccess.remove_absolute(tmp_path)
-	return rename_err
+	return SaveStorage.write_text_atomic(path, text)
 
 func import_save(path: String) -> Error:
 	if _save_blocked:
@@ -1274,7 +1193,7 @@ func import_save(path: String) -> Error:
 	var privacy_error := _write_privacy_settings()
 	if privacy_error != OK:
 		_set_save_status(privacy_error)
-	AudioManager.apply_volumes()
+	EventBus.audio_settings_changed.emit()
 	EventBus.settings_changed.emit()
 	EventBus.save_replaced.emit()
 	return OK
@@ -1282,23 +1201,18 @@ func import_save(path: String) -> Error:
 func load_game() -> Error:
 	_save_blocked = false
 	save_recovered = false
-	_last_saved_text = ""
-	_last_saved_path = ""
+	_storage.invalidate_cache()
 	var loaded := _read_save(save_path)
 	if loaded["error"] == OK:
 		_apply_save(loaded["data"])
 		_load_privacy_settings()
-		_last_saved_text = loaded["text"]
-		_last_saved_path = save_path
+		_storage.cache(save_path, loaded["text"])
 		return _set_save_status(OK)
 	if loaded["error"] == ERR_UNAVAILABLE:
 		_save_blocked = true # Una versión antigua nunca sobrescribe una partida más nueva.
 		return _set_save_status(ERR_UNAVAILABLE)
 	if loaded["error"] in [ERR_PARSE_ERROR, ERR_INVALID_DATA]:
-		var corrupt_path := save_path + ".corrupt"
-		if FileAccess.file_exists(corrupt_path):
-			corrupt_path += ".%d" % Time.get_ticks_usec()
-		var error := DirAccess.rename_absolute(save_path, corrupt_path)
+		var error := SaveStorage.quarantine_corrupt(save_path)
 		if error != OK:
 			return _set_save_status(error)
 	elif loaded["error"] != ERR_FILE_NOT_FOUND:
@@ -1311,8 +1225,7 @@ func load_game() -> Error:
 		var recovered_text := JSON.stringify(save_data())
 		var error := _write_save_text(save_path, recovered_text)
 		if error == OK:
-			_last_saved_text = recovered_text
-			_last_saved_path = save_path
+			_storage.cache(save_path, recovered_text)
 		save_error = error
 		save_status_changed.emit()
 		return error
@@ -1336,11 +1249,11 @@ func reset_save() -> Error:
 	settings = current_settings
 	sound_muted = current_sound_muted
 	music_muted = current_music_muted
-	AudioManager.apply_volumes()
+	EventBus.audio_settings_changed.emit()
 	var error := save_game()
 	if error != OK:
 		_apply_save(previous)
-		AudioManager.apply_volumes()
+		EventBus.audio_settings_changed.emit()
 		return error
 	var privacy_error := _write_privacy_settings()
 	if privacy_error != OK:

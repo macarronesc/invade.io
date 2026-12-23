@@ -15,7 +15,10 @@ func _ready() -> void:
 	margin.size_flags_horizontal = SIZE_EXPAND_FILL
 	margin.resized.connect(UIThemeHelper.cap_page_width.bind(margin))
 	add_child(margin)
-	EventBus.coins_updated.connect(rebuild.unbind(1))
+	EventBus.coins_updated.connect(_on_coins_updated)
+	rebuild()
+
+func _on_coins_updated(_total_coins: int) -> void:
 	rebuild()
 
 func rebuild() -> void:

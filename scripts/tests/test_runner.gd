@@ -390,6 +390,7 @@ func run_all_tests() -> void:
 	test_candidate_telemetry_is_tagged()
 	test_phase0_regressions()
 	test_phase1_regressions()
+	test_phase2_regressions()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6395,5 +6396,76 @@ func test_phase1_regressions() -> void:
 	b2.free()
 
 	GameManager._apply_save(saved)
+
+func test_phase2_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 2 (Arquitectura Modular, IA Táctica y UI Incremental)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. Opportunist AI respects fortress hold inside _joint_sources
+	var battle := BattleController.new()
+	battle.level_id = "oceania_5"
+	battle.battle_time = 60.0
+	var fort := _make_base(Vector2(200, 500), GameManager.Faction.ENEMY_3, 18)
+	fort.base_type = BaseNode.BaseType.FORTRESS
+	fort.max_capacity = 60
+	var ally := _make_base(Vector2(300, 500), GameManager.Faction.ENEMY_3, 18)
+	var target := _make_base(Vector2(500, 500), GameManager.Faction.PLAYER, 20)
+	battle.bases.append_array([fort, ally, target])
+	var ai := AIController.new()
+	ai.setup(battle, GameManager.Faction.ENEMY_3)
+	var js := ai._joint_sources([fort, ally], target)
+	assert_true(not js.has(fort), "El Oportunista no abandona su fortaleza sin llenar en ataques conjuntos")
+	assert_true(js.has(ally), "El aliado normal sí participa como candidato de ataque conjunto")
+
+	# 2. Siege-defense allied reinforcement responds to hostile incoming troops
+	var attacker := _make_base(Vector2(700, 500), GameManager.Faction.PLAYER, 40)
+	var siege_stream := _make_stream(attacker, ally, 35, GameManager.Faction.PLAYER)
+	battle.bases.append(attacker)
+	battle.active_troops.append(siege_stream)
+	var rescuer := _make_base(Vector2(250, 620), GameManager.Faction.ENEMY_3, 25)
+	battle.bases.append(rescuer)
+	ai._rebuild_incoming()
+	var defend_util := ai.evaluate_target_utility(rescuer, ally)
+	assert_true(defend_util > 150.0, "La IA prioriza reforzar una base aliada bajo asedio hostil real")
+
+	# 3. 3-way projected defense accounts for a third faction capturing a neutral target first
+	var neutral_contested := _make_base(Vector2(600, 700), GameManager.Faction.NEUTRAL, 5)
+	var rival_sender := _make_base(Vector2(800, 700), GameManager.Faction.ENEMY_2, 30)
+	var rival_stream := _make_stream(rival_sender, neutral_contested, 25, GameManager.Faction.ENEMY_2)
+	battle.bases.append_array([neutral_contested, rival_sender])
+	battle.active_troops.append(rival_stream)
+	ai._rebuild_incoming()
+	assert_true(ai.get_projected_defense(rescuer, neutral_contested) >= 15.0, "Defensa proyectada a 3 bandas estima la guarnición rival tras capturar neutral")
+
+	# 4. Sea-lane rear-base forwarding from isolated rear base to frontline ally
+	var rear := _make_base(Vector2(50, 900), GameManager.Faction.ENEMY_1, 20)
+	var front := _make_base(Vector2(250, 900), GameManager.Faction.ENEMY_1, 15)
+	var foe := _make_base(Vector2(450, 900), GameManager.Faction.PLAYER, 12)
+	var sea_battle := BattleController.new()
+	sea_battle.battle_time = 60.0
+	sea_battle.bases.append_array([rear, front, foe])
+	sea_battle.level_data = {"sea_lanes": [Vector2i(0, 1), Vector2i(1, 2)]}
+	var sea_ai := AIController.new()
+	sea_ai.setup(sea_battle, GameManager.Faction.ENEMY_1)
+	assert_true(sea_ai.evaluate_target_utility(rear, front) > 50.0, "Base de retaguardia en rutas marítimas envía refuerzos hacia la base aliada del frente")
+
+	for n in [siege_stream, rival_stream, fort, ally, target, attacker, rescuer, neutral_contested, rival_sender, ai, battle, rear, front, foe, sea_ai, sea_battle]:
+		if is_instance_valid(n):
+			n.free()
+
+	# 5. ArmyTab refreshes upgrade cards in-place without rebuilding DOM nodes on purchase
+	GameManager._apply_save({"coins": 5000, "upgrades": {"production_rate": 1}})
+	var ArmyTabScript = load("res://scripts/ui/army_tab.gd")
+	var army_tab = ArmyTabScript.new()
+	add_child(army_tab)
+	var card_before: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_true(card_before != null, "ArmyTab crea la tarjeta de mejora")
+	assert_true(GameManager.buy_upgrade("production_rate"), "La compra de mejora tiene éxito")
+	var card_after: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_equals(card_after, card_before, "ArmyTab actualiza la tarjeta de mejora en sitio sin reconstruirla")
+	army_tab.free()
+
+	GameManager._apply_save(saved)
+
 
 
