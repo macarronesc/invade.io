@@ -80,6 +80,7 @@ var _fell_with_troops_out: bool = false
 var _objective_held: float = 0.0
 var _remate_seconds := 0.0
 var _remate_used := false
+var _resolving_arrivals := false
 
 @onready var bases_container: Node2D = get_node_or_null("BasesContainer")
 @onready var troops_container: Node2D = get_node_or_null("TroopsContainer")
@@ -276,9 +277,11 @@ func _process(delta: float) -> void:
 					t.advance(delta)
 			_process_troop_collisions()
 			_frame_troops.assign(active_troops)
+			_resolving_arrivals = true
 			for t in _frame_troops:
 				if _is_alive(t):
 					t.resolve_arrivals()
+			_resolving_arrivals = false
 		_check_decisive_assault()
 		_update_siege_alerts()
 		_check_game_over_conditions()
@@ -470,19 +473,30 @@ func _process_troop_collisions() -> void:
 			_destroy_troop(t)
 
 func _resolve_head_on(t1: Troop, t2: Troop) -> void:
-	var separation := (t2.start_pos - t1.start_pos).dot(t1.move_dir)
-	if separation <= 0.0:
+	var f1 := t1.front_index()
+	var f2 := t2.front_index()
+	if f1 < 0 or f2 < 0:
 		return
-	while true:
-		var f1 = t1.front_index()
-		var f2 = t2.front_index()
-		if f1 < 0 or f2 < 0:
-			return
-		var d1 = t1.packet_dist(f1)
-		var d2 = t2.packet_dist(f2)
-		if d1 < 0.0 or d2 < 0.0 or separation - d1 - d2 > HEAD_ON_RANGE:
-			return
-		_clash(t1, f1, t2, f2)
+	var separation := (t2.start_pos - t1.start_pos).dot(t1.move_dir)
+	var sweep := t1.last_advance + t2.last_advance
+	for i1 in range(f1, t1.packets.size()):
+		if t1.packets[i1] <= 0:
+			continue
+		var d1 := t1.packet_dist(i1)
+		if d1 < 0.0:
+			break
+		for i2 in range(f2, t2.packets.size()):
+			if t2.packets[i2] <= 0:
+				continue
+			var d2 := t2.packet_dist(i2)
+			if d2 < 0.0:
+				break
+			var gap := separation - d1 - d2
+			# Only clash if packets overlap now or crossed each other during this simulation step.
+			if gap <= HEAD_ON_RANGE and gap + sweep >= -HEAD_ON_RANGE:
+				_clash(t1, i1, t2, i2)
+				if t1.packets[i1] <= 0:
+					break
 
 func _resolve_crossing(t1: Troop, t2: Troop) -> void:
 	var r = t1.move_dir * t1.path_length
@@ -516,6 +530,7 @@ func _clash(t1: Troop, i1: int, t2: Troop, i2: int) -> void:
 	AudioManager.play_troop_absorb(false)
 
 func _destroy_troop(t: Troop) -> void:
+	t.is_active = false
 	active_troops.erase(t)
 	if t.is_inside_tree():
 		t.queue_free()
@@ -625,6 +640,9 @@ func _handle_drag(pos: Vector2) -> void:
 		hovered_target = null
 
 func _confirm_chained_candidate() -> void:
+	if not is_instance_valid(candidate_chained_base) or candidate_chained_base.faction != GameManager.Faction.PLAYER:
+		candidate_chained_base = null
+		return
 	_add_selected_source(candidate_chained_base)
 	candidate_chained_base = null
 	AudioManager.play_click()
@@ -647,7 +665,7 @@ func _handle_release(pos: Vector2) -> void:
 
 	var target = _get_base_at(pos)
 	# Una base aliada candidata se suma al asalto combinado si soltamos sobre otro objetivo
-	if candidate_chained_base and target != candidate_chained_base:
+	if is_instance_valid(candidate_chained_base) and candidate_chained_base.faction == GameManager.Faction.PLAYER and target != candidate_chained_base:
 		_add_selected_source(candidate_chained_base)
 	candidate_chained_base = null
 
@@ -731,7 +749,8 @@ func _on_base_captured(base: BaseNode, prev_faction: int, new_faction: int) -> v
 		if not bases.any(func(b): return b.faction == GameManager.Faction.PLAYER):
 			_fell_with_troops_out = active_troops.any(func(t): return _is_alive(t) and t.faction == GameManager.Faction.PLAYER)
 	_update_level_objective(0.0)
-	_check_game_over_conditions()
+	if not _resolving_arrivals:
+		_check_game_over_conditions()
 
 func _check_game_over_conditions() -> void:
 	if is_game_over:
@@ -860,8 +879,8 @@ func _trigger_defeat() -> void:
 	AudioManager.stop_music()
 	AudioManager.play_defeat()
 	GameManager.haptic(120)
-	EventBus.battle_finished.emit(_battle_result("loss"))
 	EventBus.battle_lost.emit()
+	EventBus.battle_finished.emit(_battle_result("loss"))
 	GameManager.end_save_batch()
 
 ## Consejo tras una derrota, a partir de un hecho observado en la batalla
@@ -980,6 +999,8 @@ func _draw_drag_overlay() -> void:
 	var end_pt = canvas.to_local(end_global)
 
 	for src in selected_sources:
+		if not is_instance_valid(src) or src.faction != GameManager.Faction.PLAYER:
+			continue
 		if hovered_target and not can_dispatch(src, hovered_target):
 			continue
 		_draw_arrow(canvas, canvas.to_local(src.global_position), end_pt, player_color)

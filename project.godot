@@ -53,7 +53,7 @@ window/handheld/orientation=6
 
 [gui]
 
-theme/custom_font="res://assets/fonts/game_font.tres"
+; Custom font is installed at startup by UIThemeHelper.install() after asset import.
 
 [input_devices]
 

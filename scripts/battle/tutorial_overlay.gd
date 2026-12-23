@@ -82,7 +82,12 @@ func _next_step() -> void:
 	if _current.begins_with("card_"):
 		var card: Dictionary = TIP_CARDS[int(_current.substr(5))]
 		GameManager.mark_tip_seen(card["id"])
-		battle.get_node("BattleHUD").show_tip_card(LocaleStrings.text(card["title_key"]), LocaleStrings.text(card["body_key"]), _next_step)
+		var hud := battle.get_node_or_null("BattleHUD")
+		if hud and hud.has_method("show_tip_card"):
+			hud.show_tip_card(LocaleStrings.text(card["title_key"]), LocaleStrings.text(card["body_key"]), _next_step)
+		else:
+			_next_step()
+			return
 	elif _current == "drag":
 		battle.set_simulation_paused(true)
 		_show_hint(LocaleStrings.text("hint_drag"), INF)
@@ -108,7 +113,9 @@ func _complete_current(learned: bool = true) -> void:
 	_next_step()
 
 func _finish_all() -> void:
-	if _current == "slice":
+	if _current == "drag" and is_instance_valid(battle):
+		battle.set_simulation_paused(false)
+	if _current == "slice" and is_instance_valid(battle):
 		battle.base_time_scale = 1.0
 	_queue.clear()
 	_current = ""

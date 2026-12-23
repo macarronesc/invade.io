@@ -91,10 +91,15 @@ func apply_volumes() -> void:
 	if music_bus >= 0:
 		AudioServer.set_bus_volume_db(music_bus, linear_to_db(float(GameManager.settings["music_volume"])))
 
+func wait_for_music_tasks() -> void:
+	var tasks := _music_tasks.values()
+	_music_tasks.clear()
+	for task in tasks:
+		WorkerThreadPool.wait_for_task_completion(task)
+
 func _exit_tree() -> void:
 	# Las síntesis pendientes referencian este nodo: esperarlas antes de liberarlo al salir
-	for task in _music_tasks.values():
-		WorkerThreadPool.wait_for_task_completion(task)
+	wait_for_music_tasks()
 
 func set_muted(muted: bool) -> void:
 	GameManager.sound_muted = muted
@@ -147,6 +152,7 @@ func _fade_music_to(stream: AudioStream) -> void:
 	_music_tween.tween_callback(func():
 		_music_player.stop()
 		if stream:
+			_music_player.volume_db = MUSIC_SILENT_DB
 			_music_player.stream = stream
 			_music_player.play()
 			_music_player.stream_paused = not GameManager.application_active
@@ -155,7 +161,7 @@ func _fade_music_to(stream: AudioStream) -> void:
 		_music_tween.tween_property(_music_player, "volume_db", MUSIC_VOLUME_DB, MUSIC_FADE)
 
 func _request_music(track: String) -> void:
-	if _music_cache.has(track) or _music_tasks.has(track):
+	if not MusicSynth.TRACKS.has(track) or _music_cache.has(track) or _music_tasks.has(track):
 		return
 	_music_tasks[track] = WorkerThreadPool.add_task(_render_music.bind(track), false, "music_%s" % track)
 
@@ -165,8 +171,11 @@ func _render_music(track: String) -> void:
 	_on_music_rendered.call_deferred(track, wav)
 
 func _on_music_rendered(track: String, wav: AudioStreamWAV) -> void:
-	WorkerThreadPool.wait_for_task_completion(_music_tasks[track])
-	_music_tasks.erase(track)
+	if _music_tasks.has(track):
+		var task_id: int = _music_tasks[track]
+		_music_tasks.erase(track)
+		if WorkerThreadPool.is_task_completed(task_id):
+			WorkerThreadPool.wait_for_task_completion(task_id)
 	_music_cache[track] = wav
 	if track == current_track:
 		_refresh_music()

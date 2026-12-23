@@ -49,23 +49,50 @@ static func apply(level: Dictionary) -> void:
 ## The tactical rule of one continent applied to a built level (also used to stack a second rule)
 static func apply_continent(level: Dictionary, continent: String, id: String) -> void:
 	var bases: Array = level["bases"]
+	if bases.is_empty():
+		return
 	match continent:
 		"europe", "africa":
-			var capital: Dictionary = bases[mini(1 if continent == "europe" else 2, bases.size() - 1)]
-			if continent == "africa" and LevelDatabase.get_level_ids().has(id):
+			var is_campaign := LevelDatabase.get_level_ids().has(id)
+			var fallback_idx := mini(1 if continent == "europe" else 2, bases.size() - 1)
+			var capital: Dictionary = {}
+			if is_campaign and continent == "europe":
+				capital = bases[fallback_idx]
+			elif is_campaign and continent == "africa":
 				for base in bases:
 					if base["faction"] == GameManager.Faction.NEUTRAL:
 						capital = base
 						break
+			else:
+				capital = _first_neutral_without_type(bases)
+				if capital.is_empty():
+					for base in bases:
+						if base["faction"] == GameManager.Faction.NEUTRAL:
+							capital = base
+							break
+			if capital.is_empty():
+				capital = bases[fallback_idx]
 			capital["capital"] = true
 			capital["production_bonus"] = 1.5 if continent == "europe" else 1.75
 		"north_america", "asia":
-			for base in bases:
-				if base["faction"] == GameManager.Faction.NEUTRAL:
-					base["type"] = "factory" if continent == "north_america" else "fortress"
-					if continent == "asia" and LevelDatabase.get_level_ids().has(id):
-						base["troops"] = mini(int(base["troops"]), 14)
-					break
+			var is_campaign := LevelDatabase.get_level_ids().has(id)
+			var target: Dictionary = {}
+			if is_campaign:
+				for base in bases:
+					if base["faction"] == GameManager.Faction.NEUTRAL:
+						target = base
+						break
+			else:
+				target = _first_neutral_without_type(bases)
+				if target.is_empty():
+					for base in bases:
+						if base["faction"] == GameManager.Faction.NEUTRAL:
+							target = base
+							break
+			if not target.is_empty():
+				target["type"] = "factory" if continent == "north_america" else "fortress"
+				if continent == "asia" and is_campaign:
+					target["troops"] = mini(int(target["troops"]), 14)
 		"south_america":
 			level["travel_multiplier"] = 0.8
 		"oceania":
@@ -138,9 +165,11 @@ static func sea_lanes(bases: Array, route_positions: Array = []) -> Array[Vector
 	return routes
 
 static func description(level: Dictionary) -> String:
-	var text := LocaleStrings.text(level["rule_key"]) if level.has("rule_key") else ""
+	var parts: PackedStringArray = []
+	if level.has("rule_key"):
+		parts.append(LocaleStrings.text(level["rule_key"]))
 	if level.has("rule_key_2"):
-		text += "\n" + LocaleStrings.text(level["rule_key_2"])
+		parts.append(LocaleStrings.text(level["rule_key_2"]))
 	if level.get("bases", []).any(func(base): return base.get("boss", false)):
-		text += "\n" + LocaleStrings.text("boss_rule") % [level.get("boss_reinforcement", 10), roundi(level.get("boss_interval", 18.0))]
-	return text
+		parts.append(LocaleStrings.text("boss_rule") % [level.get("boss_reinforcement", 10), roundi(level.get("boss_interval", 18.0))])
+	return "\n".join(parts)

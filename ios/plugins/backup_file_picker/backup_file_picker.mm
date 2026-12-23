@@ -6,23 +6,57 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+static const unsigned long long MAX_IMPORT_BYTES = 2000000ULL;
+
 @interface GodotBackupPicker : NSObject <UIDocumentPickerDelegate>
 @property(nonatomic, assign) BackupFilePicker *owner;
 @property(nonatomic, copy) NSString *path;
 @property(nonatomic, assign) BOOL exporting;
+@property(nonatomic, assign) BOOL active;
 - (void)pickOpen:(NSString *)path;
 - (void)pickExport:(NSString *)path;
 @end
 
 @implementation GodotBackupPicker
 
-- (void)present:(UIDocumentPickerViewController *)picker {
-	UIViewController *presenter = UIApplication.sharedApplication.windows.firstObject.rootViewController;
+- (UIViewController *)topPresenter {
+	UIWindow *keyWindow = nil;
+	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+		if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:[UIWindowScene class]]) {
+			continue;
+		}
+		UIWindowScene *windowScene = (UIWindowScene *)scene;
+		for (UIWindow *window in windowScene.windows) {
+			if (window.isKeyWindow) {
+				keyWindow = window;
+				break;
+			}
+		}
+		if (!keyWindow && windowScene.windows.count > 0) {
+			keyWindow = windowScene.windows.firstObject;
+		}
+		if (keyWindow) {
+			break;
+		}
+	}
+	UIViewController *presenter = keyWindow.rootViewController;
 	while (presenter.presentedViewController) {
 		presenter = presenter.presentedViewController;
 	}
-	if (!presenter) {
+	return presenter;
+}
+
+- (void)notifyFailed {
+	self.active = NO;
+	if (self.owner) {
 		self.owner->picker_failed();
+	}
+}
+
+- (void)present:(UIDocumentPickerViewController *)picker {
+	UIViewController *presenter = [self topPresenter];
+	if (!presenter) {
+		[self notifyFailed];
 		return;
 	}
 	picker.delegate = self;
@@ -30,51 +64,99 @@
 }
 
 - (void)pickOpen:(NSString *)path {
+	if (self.active || path.length == 0) {
+		[self notifyFailed];
+		return;
+	}
+	self.active = YES;
 	self.path = path;
 	self.exporting = NO;
-	UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-		initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
-	[self present:picker];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+			initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+		[self present:picker];
+	});
 }
 
 - (void)pickExport:(NSString *)path {
+	if (self.active || path.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:path]) {
+		[self notifyFailed];
+		return;
+	}
+	self.active = YES;
 	self.path = path;
 	self.exporting = YES;
-	NSURL *url = [NSURL fileURLWithPath:path];
-	UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-		initForExportingURLs:@[url] asCopy:YES];
-	[self present:picker];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSURL *url = [NSURL fileURLWithPath:path];
+		UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+			initForExportingURLs:@[url] asCopy:YES];
+		[self present:picker];
+	});
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 	if (urls.count == 0) {
-		self.owner->picker_failed();
+		[self notifyFailed];
 		return;
 	}
 	if (self.exporting) {
-		self.owner->picker_exported();
+		self.active = NO;
+		if (self.owner) {
+			self.owner->picker_exported();
+		}
 		return;
 	}
 
 	NSURL *source = urls[0];
-	BOOL scoped = [source startAccessingSecurityScopedResource];
-	NSURL *destination = [NSURL fileURLWithPath:self.path];
-	NSFileManager *manager = NSFileManager.defaultManager;
-	[manager removeItemAtURL:destination error:nil];
-	NSError *error = nil;
-	BOOL copied = [manager copyItemAtURL:source toURL:destination error:&error];
-	if (scoped) {
-		[source stopAccessingSecurityScopedResource];
+	NSString *destPath = [self.path copy];
+	if (destPath.length == 0) {
+		[self notifyFailed];
+		return;
 	}
-	if (copied) {
-		self.owner->picker_file_selected(String(destination.path.UTF8String));
-	} else {
-		self.owner->picker_failed();
-	}
+
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		BOOL scoped = [source startAccessingSecurityScopedResource];
+		BOOL copied = NO;
+		NSNumber *isRegular = nil;
+		NSNumber *fileSize = nil;
+		NSError *error = nil;
+		BOOL okMeta = [source getResourceValue:&isRegular forKey:NSURLIsRegularFileKey error:&error] &&
+			[source getResourceValue:&fileSize forKey:NSURLFileSizeKey error:&error];
+		if (okMeta && isRegular.boolValue && fileSize != nil && fileSize.unsignedLongLongValue <= MAX_IMPORT_BYTES) {
+			NSURL *destination = [NSURL fileURLWithPath:destPath];
+			NSFileManager *manager = NSFileManager.defaultManager;
+			[manager removeItemAtURL:destination error:nil];
+			copied = [manager copyItemAtURL:source toURL:destination error:&error];
+			if (!copied && error) {
+				NSLog(@"[BackupFilePicker] Copy failed: %@", error.localizedDescription);
+			}
+		} else {
+			NSLog(@"[BackupFilePicker] Rejected selected file (regular=%@, size=%@, error=%@)",
+				isRegular, fileSize, error.localizedDescription);
+		}
+		if (scoped) {
+			[source stopAccessingSecurityScopedResource];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			self.active = NO;
+			if (!self.owner) {
+				return;
+			}
+			const char *utf8 = destPath.UTF8String;
+			if (copied && utf8 != nullptr) {
+				self.owner->picker_file_selected(String::utf8(utf8));
+			} else {
+				self.owner->picker_failed();
+			}
+		});
+	});
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-	self.owner->picker_canceled();
+	self.active = NO;
+	if (self.owner) {
+		self.owner->picker_canceled();
+	}
 }
 
 @end
@@ -96,17 +178,20 @@ BackupFilePicker::BackupFilePicker() {
 }
 
 BackupFilePicker::~BackupFilePicker() {
+	if (_picker) {
+		_picker.owner = nullptr;
+	}
 	_picker = nil;
 }
 
 void BackupFilePicker::pick_open(const String &destination_path) {
-	_picker.path = [NSString stringWithUTF8String:destination_path.utf8().get_data()];
-	[_picker pickOpen:_picker.path];
+	NSString *path = [NSString stringWithUTF8String:destination_path.utf8().get_data()];
+	[_picker pickOpen:path];
 }
 
 void BackupFilePicker::pick_export(const String &source_path) {
-	_picker.path = [NSString stringWithUTF8String:source_path.utf8().get_data()];
-	[_picker pickExport:_picker.path];
+	NSString *path = [NSString stringWithUTF8String:source_path.utf8().get_data()];
+	[_picker pickExport:path];
 }
 
 void BackupFilePicker::picker_file_selected(const String &path) {

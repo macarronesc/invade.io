@@ -55,21 +55,31 @@ static func regular_font() -> FontVariation:
 static func _weighted_font(weight: int) -> FontVariation:
 	var base: FontVariation = load("res://assets/fonts/game_font.tres")
 	var font := FontVariation.new()
-	font.base_font = base.base_font
+	if base != null:
+		font.base_font = base.base_font
+	else:
+		font.base_font = load("res://assets/fonts/Fredoka.ttf")
 	var script: FontVariation = _script_font(LocaleStrings.lang, weight)
+	var script_is_primary := LanguageCatalog.uses_primary_font(LocaleStrings.lang) and script != null
 	# Some scripts (Vietnamese, Turkish) have letters Fredoka does not cover. Using Noto as
 	# the primary face for those locales avoids mixed glyphs inside a single word.
-	if LanguageCatalog.uses_primary_font(LocaleStrings.lang) and script != null:
+	if script_is_primary:
 		font.base_font = script
 	font.variation_opentype = {FONT_WEIGHT_TAG: weight}
 	var fallbacks: Array[Font] = []
-	for f in base.fallbacks:
-		fallbacks.append(f)
+	if base != null:
+		for f in base.fallbacks:
+			if f != null:
+				fallbacks.append(f)
+	else:
+		for path in ["res://assets/fonts/NotoSansSymbols2-stars.ttf", "res://assets/fonts/NotoColorEmoji-subset.ttf"]:
+			if ResourceLoader.exists(path):
+				fallbacks.append(load(path))
 	for name in LanguageCatalog.name_fonts():
 		var path: String = LanguageCatalog.FONT_DIR + name
 		if ResourceLoader.exists(path):
 			fallbacks.append(load(path))
-	if script != null:
+	if script != null and not script_is_primary:
 		fallbacks.append(script)
 	font.fallbacks = fallbacks
 	return font

@@ -73,17 +73,20 @@ static func threat(tier: int, base_id: String) -> float:
 ## The playable level: the cached campaign map with this tier's threat applied to a copy.
 static func build(id: String, landscape: bool) -> Dictionary:
 	var parsed := parse(id)
+	if parsed.is_empty():
+		return {}
 	var tier: int = parsed["tier"]
 	var level: Dictionary = LevelDatabase.get_level_data(parsed["base"], landscape).duplicate()
 	var level_threat := threat(tier, parsed["base"])
 	var bases: Array = level["bases"].duplicate(true)
 	var multiplier := Threat.troops(level_threat) * (1.0 + TROOPS_PER_TIER * (tier - 1))
+	# Recruit rivals before scaling so newly recruited enemies are scaled once, not twice.
+	_recruit_rivals(bases, mini(tier - 1, MAX_RECRUITS))
 	for base in bases:
 		if base["faction"] == GameManager.Faction.NEUTRAL:
 			_scale_troops(base, 1.0 + (multiplier - 1.0) * NEUTRAL_SHARE)
 		elif base["faction"] > GameManager.Faction.PLAYER:
 			_scale_troops(base, multiplier)
-	_recruit_rivals(bases, mini(tier - 1, MAX_RECRUITS), multiplier)
 	level["bases"] = bases
 	level["id"] = id
 	level["tier"] = tier
@@ -103,7 +106,7 @@ static func _scale_troops(base: Dictionary, multiplier: float) -> void:
 
 ## Turns the strongest neutral bases into rivals of unused factions, always leaving one neutral.
 ## Chosen by order and garrison only, so portrait and landscape boards stay identical in content.
-static func _recruit_rivals(bases: Array, count: int, multiplier: float) -> void:
+static func _recruit_rivals(bases: Array, count: int) -> void:
 	var used := {}
 	for base in bases:
 		used[base["faction"]] = true
@@ -124,7 +127,6 @@ static func _recruit_rivals(bases: Array, count: int, multiplier: float) -> void
 			return
 		bases[pick]["faction"] = faction
 		bases[pick]["troops"] = maxi(bases[pick]["troops"], 18)
-		_scale_troops(bases[pick], multiplier)
 		count -= 1
 
 static func _stack_rule(level: Dictionary, base_id: String, tier: int) -> void:

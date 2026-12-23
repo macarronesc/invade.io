@@ -106,6 +106,7 @@ var _result: Dictionary = {}
 var _xp_tween: Tween
 var _reward_to_equip := ""
 var _opening_grace := 0.0
+var _leaving := false
 
 func _notification(what: int) -> void:
 	match what:
@@ -563,7 +564,8 @@ func _open_settings() -> void:
 		if is_instance_valid(battle_controller):
 			_on_battle_started(battle_controller.level_id)
 			for base in battle_controller.bases:
-				base.base_name = GeoDatabase.city_name(GeoDatabase.get_city(base.city_key))
+				if GeoDatabase.has_city(base.city_key):
+					base.base_name = GeoDatabase.city_name(GeoDatabase.get_city(base.city_key))
 				if base.label_name:
 					base.label_name.text = base.base_name
 				base.refresh_accessible_labels()
@@ -584,6 +586,10 @@ func _open_share() -> void:
 	var back := UIThemeHelper.button(LocaleStrings.text("back"), "GhostButton")
 	back.pressed.connect(_utility_panel.queue_free)
 	confirm.get_parent().add_child(back)
+	confirm.focus_next = confirm.get_path_to(back)
+	confirm.focus_previous = confirm.get_path_to(back)
+	back.focus_next = back.get_path_to(confirm)
+	back.focus_previous = back.get_path_to(confirm)
 
 func _fit_panels() -> void:
 	for panel in [victory_panel, defeat_panel, pause_panel]:
@@ -876,12 +882,14 @@ func _show_progress(stats: Dictionary) -> void:
 		unlocks.append(LocaleStrings.text("rank_up") % PlayerRank.title(level))
 		for item in CosmeticsDatabase.rank_rewards(level):
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(item))
-			_reward_to_equip = item["id"]
+			if not GameManager.cosmetics_equipped.values().has(item["id"]):
+				_reward_to_equip = item["id"]
 	if stats.get("new_continent", false):
 		var reward := CosmeticsDatabase.continent_reward(LevelDatabase.get_continent_of(str(stats.get("level_id", ""))))
 		if not reward.is_empty():
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(reward))
-			_reward_to_equip = reward["id"]
+			if not GameManager.cosmetics_equipped.values().has(reward["id"]):
+				_reward_to_equip = reward["id"]
 	if str(stats.get("invasions_unlocked", "")) != "":
 		unlocks.append(LocaleStrings.text("invasions_unlocked") % LevelDatabase.continent_name(str(stats["invasions_unlocked"])))
 		InvasionPage.last_continent = str(stats["invasions_unlocked"])
@@ -895,7 +903,8 @@ func _show_progress(stats: Dictionary) -> void:
 		var invasion_reward := CosmeticsDatabase.get_by_id(str(stats["continent_reward"]))
 		if not invasion_reward.is_empty():
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(invasion_reward))
-			_reward_to_equip = invasion_reward["id"]
+			if not GameManager.cosmetics_equipped.values().has(invasion_reward["id"]):
+				_reward_to_equip = invasion_reward["id"]
 	unlock_label.text = "\n".join(unlocks)
 	unlock_label.visible = not unlocks.is_empty()
 	_refresh_next_goal()
@@ -1042,6 +1051,8 @@ func _on_back_requested() -> void:
 	if is_instance_valid(_accessible_panel):
 		_close_accessible_controls()
 	elif is_instance_valid(_utility_panel):
+		if _utility_panel is SettingsPanel:
+			return # SettingsPanel manages its own Android back stack (help/licenses/confirm).
 		if _utility_panel.has_method("_close"):
 			_utility_panel._close()
 		else:
@@ -1115,11 +1126,15 @@ func _close_tip_card() -> void:
 		cb.call()
 
 func _leave_battle(scene_path: String = "") -> void:
+	if _leaving:
+		return
+	_leaving = true
 	AudioManager.play_click()
 	GameManager.save_game()
 	_cleanup_time_scale()
 	get_tree().paused = false
-	get_tree().scene_changed.connect(Toasts.flush, CONNECT_ONE_SHOT)
+	if not get_tree().scene_changed.is_connected(Toasts.flush):
+		get_tree().scene_changed.connect(Toasts.flush, CONNECT_ONE_SHOT)
 	if scene_path == "":
 		get_tree().reload_current_scene()
 	else:

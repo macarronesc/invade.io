@@ -89,10 +89,13 @@ static func _invasion() -> String:
 ## El jefe del continente es el siguiente nivel de la campaña: anticipar su premio
 static func _boss() -> String:
 	var id := GameManager.current_level_id
-	if GameManager.completed_levels.has(id) or LevelDatabase.get_level_number(id) != LevelDatabase.LEVELS_PER_CONTINENT:
+	if LevelDatabase.mode_of(id) != "campaign" or GameManager.completed_levels.has(id) \
+			or LevelDatabase.get_level_number(id) != LevelDatabase.LEVELS_PER_CONTINENT:
 		return ""
 	var continent := LevelDatabase.get_continent_of(id)
 	var reward := CosmeticsDatabase.continent_reward(continent)
+	if reward.is_empty():
+		return ""
 	return LocaleStrings.text("goal_boss") % [LevelDatabase.continent_name(continent), CosmeticsDatabase.item_name(reward)]
 
 static func _rank() -> String:
