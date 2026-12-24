@@ -160,6 +160,7 @@ func _ready() -> void:
 		test_threat_curve()
 		test_language_system()
 		await test_locale_ui_fit()
+		test_phase0_regressions()
 	else:
 		await run_all_tests()
 	await test_aptabase_http_delivery()
@@ -387,6 +388,10 @@ func run_all_tests() -> void:
 	test_campaign_balance_and_rewards()
 	test_telemetry_schema_and_privacy()
 	test_candidate_telemetry_is_tagged()
+	test_phase0_regressions()
+	test_phase1_regressions()
+	test_phase2_regressions()
+	test_phase3_regressions()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6215,3 +6220,271 @@ func _receive_mock_aptabase_request(server: TCPServer) -> Dictionary:
 
 	var response := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 	return {"headers": headers, "body": body, "peer": peer, "response_error": peer.put_data(response.to_utf8_buffer())}
+
+func test_phase0_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 0 (Combate, Toasts, IDs y Reglas)")
+
+	# 1. Collinear opposite-direction streams moving apart must NOT phantom-clash
+	var battle := BattleController.new()
+	var left := _make_base(Vector2(-600, 500), GameManager.Faction.PLAYER)
+	var mid_l := _make_base(Vector2(400, 500), GameManager.Faction.PLAYER)
+	var mid_r := _make_base(Vector2(600, 500), GameManager.Faction.ENEMY_1)
+	var right := _make_base(Vector2(1600, 500), GameManager.Faction.ENEMY_1)
+	var s_left := _make_stream(mid_l, left, 8, GameManager.Faction.PLAYER)
+	var s_right := _make_stream(mid_r, right, 8, GameManager.Faction.ENEMY_1)
+	battle.active_troops.append_array([s_left, s_right])
+	_simulate(battle, [s_left, s_right], 20, 0.04)
+	assert_equals(s_left.count, 8, "Streams colineales alejándose no sufren choque fantasma (izquierda)")
+	assert_equals(s_right.count, 8, "Streams colineales alejándose no sufren choque fantasma (derecha)")
+	for n in [s_left, s_right, left, mid_l, mid_r, right, battle]:
+		if is_instance_valid(n):
+			n.free()
+
+	# 2. Fractional/partial fortress combat retains precision across small packets and allied reinforcements
+	var fort := BaseNode.new()
+	fort.setup({"pos": Vector2.ZERO, "tier": 1, "troops": 5, "faction": GameManager.Faction.ENEMY_1, "type": BaseNode.BaseType.FORTRESS})
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 5, "1 tropa contra fortaleza (defensa 2.0) acumula daño sin restar todavía")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Daño acumulado exacto = 1.0")
+	# Allied reinforcement must NOT wipe partial absorbed damage
+	fort.receive_troops(GameManager.Faction.ENEMY_1, 2)
+	assert_equals(fort.troops, 7, "Refuerzo aliado suma tropas a la fortaleza")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Refuerzo aliado conserva el daño parcial acumulado")
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 6, "Segundo impacto de 1 tropa completa 2.0 efectivos y resta 1 tropa")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 0.0), "Daño acumulado vuelve a 0.0 exacto")
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 6, "Tercer impacto de 1 tropa acumula de nuevo 1.0")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Daño acumulado vuelve a 1.0")
+	fort.free()
+
+	# 3. Toasts: during_battle=true toast must NOT leak deferred battle achievements mid-battle
+	var prev_scene := get_tree().current_scene
+	var dummy_battle := BattleController.new()
+	get_tree().root.add_child(dummy_battle)
+	get_tree().current_scene = dummy_battle
+	var saved_showing: bool = Toasts._showing
+	var saved_queue: Array[Dictionary] = Toasts._queue.duplicate(true)
+	Toasts._queue.clear()
+	Toasts._showing = true # Prevent spawning UI tween card while testing queue selection
+	Toasts.show_toast("★", "A", "Deferred", false)
+	Toasts.show_toast("⚠", "B", "Immediate", true)
+	var popped: Dictionary = Toasts._pop_eligible()
+	assert_equals(popped.get("title", ""), "B", "Durante batalla solo se extrae el aviso inmediato")
+	assert_equals(Toasts._queue.size(), 1, "El logro diferido permanece en cola")
+	assert_equals(Toasts._queue[0].get("title", ""), "A", "El logro diferido no se filtra durante la batalla")
+	assert_true(Toasts._pop_eligible().is_empty(), "Ningún otro aviso diferido se extrae en batalla")
+	get_tree().current_scene = prev_scene
+	dummy_battle.free()
+	Toasts._showing = saved_showing
+	Toasts._queue = saved_queue
+
+	# 4. Strict ID validation rejects malformed suffixes and non-canonical integers
+	assert_true(DailyRewards.is_challenge("daily_20500"), "ID diario válido aceptado")
+	assert_true(not DailyRewards.is_challenge("daily_abc"), "ID diario no numérico rechazado")
+	assert_true(not DailyRewards.is_challenge("daily_01"), "ID diario con cero a la izquierda rechazado")
+	assert_true(LevelGenerator.is_conquest("conquest_5"), "ID conquista válido aceptado")
+	assert_true(not LevelGenerator.is_conquest("conquest_foo"), "ID conquista no numérico rechazado")
+	assert_true(not LevelGenerator.is_conquest("conquest_-1"), "ID conquista negativo rechazado")
+	assert_true(not LevelGenerator.is_conquest("conquest_01"), "ID conquista no canónico rechazado")
+	var sample_region: String = InvasionDatabase.get_regions()[0]["id"]
+	assert_true(InvasionDatabase.parse_level(InvasionDatabase.level_id(sample_region, 1)).size() > 0, "ID invasión válido aceptado")
+	assert_true(InvasionDatabase.parse_level("%s%s_xyz" % [InvasionDatabase.PREFIX, sample_region]).is_empty(), "ID invasión no numérico rechazado")
+	assert_true(InvasionDatabase.parse_level("%s%s_01" % [InvasionDatabase.PREFIX, sample_region]).is_empty(), "ID invasión no canónico rechazado")
+
+	# 5. CampaignRules capital placement avoids overwriting player/enemy bases in non-campaign modes
+	var fake_level := {
+		"id": "conquest_99",
+		"continent": "europe",
+		"bases": [
+			{"faction": GameManager.Faction.PLAYER, "troops": 20, "tier": 2, "type": BaseNode.BaseType.STANDARD},
+			{"faction": GameManager.Faction.ENEMY_1, "troops": 20, "tier": 2, "type": BaseNode.BaseType.STANDARD},
+			{"faction": GameManager.Faction.NEUTRAL, "troops": 10, "tier": 1, "type": BaseNode.BaseType.STANDARD},
+		],
+	}
+	CampaignRules.apply_continent(fake_level, "europe", "conquest_99")
+	assert_true(not fake_level["bases"][0].get("capital", false), "La capital en Conquista no sobrescribe la base del jugador")
+	assert_true(fake_level["bases"][2].get("capital", false), "La capital en Conquista se coloca en una base neutral")
+	assert_true(not CampaignRules.description({"rule": "europe"}).begins_with("\n"), "La descripción de regla no empieza por salto de línea")
+
+	# 6. Ascension handles invalid IDs gracefully and does not double-scale recruited rivals
+	assert_true(Ascension.build("not_ascension", false).is_empty(), "Ascension.build devuelve vacío ante ID inválido")
+	var asc := Ascension.build("asc2_europe_5", false)
+	assert_true(not asc.is_empty(), "Ascension.build genera nivel válido")
+	var base_src := LevelDatabase.get_level_data("europe_5", false)
+	var asc_mult := Threat.troops(Ascension.threat(2, "europe_5")) * (1.0 + Ascension.TROOPS_PER_TIER)
+	for i in asc["bases"].size():
+		if asc["bases"][i]["faction"] != GameManager.Faction.PLAYER and asc["bases"][i]["faction"] != GameManager.Faction.NEUTRAL:
+			var orig_troops := int(base_src["bases"][i]["troops"])
+			if base_src["bases"][i]["faction"] == GameManager.Faction.NEUTRAL:
+				orig_troops = maxi(orig_troops, 18)
+			var expected_troops := maxi(1, roundi(orig_troops * asc_mult))
+			assert_equals(int(asc["bases"][i]["troops"]), expected_troops, "Ascension escala exactamente una vez las tropas rivales (base %d)" % i)
+
+	# 7. CosmeticsDatabase & NextGoal defensive guards
+	assert_equals(CosmeticsDatabase.unlock_text({"id": "unknown_item"}), "", "unlock_text maneja objetos sin continente ni coste")
+	var prev_current := GameManager.current_level_id
+	GameManager.current_level_id = "daily_20500"
+	assert_equals(NextGoal._boss(), "", "NextGoal._boss ignora IDs fuera de campaña")
+	GameManager.current_level_id = prev_current
+
+func test_phase1_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 1 (Persistencia Endurecida y Rendimiento)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. _apply_save() clamps extreme numbers, allowlists achievements, deduplicates seen_tips, syncs O(1) city set
+	GameManager._apply_save({
+		"coins": 9_999_999_999,
+		"experience": 9_999_999_999,
+		"conquest_next": 9_999_999,
+		"seen_tips": ["tip_a", "tip_a", "", "x".repeat(200), 123],
+		"achievements": {"first_victory": "unlocked", "fake_hacked_id": "unlocked"},
+		"daily": {"last_claim_day": -50, "streak": -3, "challenge_day": -99},
+		"conquered_cities": ["madrid", "paris", "unknown_city_xyz"],
+	})
+	assert_equals(GameManager.coins, GameManager.MAX_COINS, "Monedas acotadas a MAX_COINS al cargar")
+	assert_equals(GameManager.experience, GameManager.MAX_EXPERIENCE, "XP acotada a MAX_EXPERIENCE al cargar")
+	assert_equals(GameManager.conquest_next, GameManager.MAX_CONQUEST_NEXT, "conquest_next acotado al cargar")
+	assert_equals(GameManager.seen_tips, ["tip_a"] as Array[String], "seen_tips deduplicado y saneado")
+	assert_true(GameManager.is_achievement_unlocked("first_victory"), "Logro válido conservado")
+	assert_true(not GameManager.is_achievement_unlocked("fake_hacked_id"), "Logro desconocido descartado al cargar")
+	assert_equals(int(GameManager.daily["streak"]), 0, "Racha diaria negativa se ajusta a 0")
+	assert_true(GameManager._conquered_city_set.has("madrid") and not GameManager._conquered_city_set.has("unknown_city_xyz"), "Índice O(1) de ciudades sincronizado")
+
+	# 2. Mid-session disk corruption does not brick subsequent saves
+	var path := "user://test_phase1_corrupt.json"
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+	var manager := SaveCountingHarness.new()
+	add_child(manager)
+	manager.save_path = path
+	manager.coins = 500
+	assert_equals(manager.save_game(), OK, "Guardado inicial correcto")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("{corrupt mid session")
+	f.close()
+	manager.coins = 550
+	assert_equals(manager.save_game(), OK, "Guardar tras corrupción en disco en mitad de sesión se recupera automáticamente")
+	assert_true(FileAccess.file_exists(path + ".corrupt"), "El archivo dañado se aparta como .corrupt")
+	assert_equals(int(manager._read_save(path)["data"]["coins"]), 550, "El nuevo estado válido queda guardado en disco")
+	manager.free()
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+
+	# 3. FilledPolygon stroke batching + Arrow strip indices
+	var poly := PackedVector2Array([Vector2(0, 0), Vector2(100, 0), Vector2(100, 100), Vector2(0, 0)])
+	var stroke := FilledPolygon.build_stroke_batch([poly], 4.0)
+	assert_true(stroke != null and stroke.points.size() == 8 and stroke.indices.size() == 18, "build_stroke_batch genera malla triangulada exacta")
+	var strip_idx := BattleController._arrow_strip_indices(10)
+	assert_equals(strip_idx.size(), 54, "Los índices de la flecha generan (n-1)*6 índices O(n)")
+
+	# 4. TerritoryMap2D disables _process when idle and wakes on conquest
+	var map := TerritoryMap2D.new()
+	add_child(map)
+	var b1 := _make_base(Vector2(200, 200), GameManager.Faction.PLAYER)
+	var b2 := _make_base(Vector2(600, 200), GameManager.Faction.ENEMY_1)
+	map.generate_map([b1, b2], Rect2(0, 0, 800, 400))
+	assert_true(not map.is_processing(), "TerritoryMap2D desactiva _process en reposo")
+	var prev_rm: bool = GameManager.settings["reduced_motion"]
+	GameManager.settings["reduced_motion"] = false
+	map.on_base_conquered(b2, GameManager.Faction.PLAYER)
+	assert_true(map.is_processing(), "TerritoryMap2D activa _process al iniciar transición de conquista")
+	GameManager.settings["reduced_motion"] = prev_rm
+	map.free()
+	b1.free()
+	b2.free()
+
+	GameManager._apply_save(saved)
+
+func test_phase2_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 2 (Arquitectura Modular, IA Táctica y UI Incremental)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. Opportunist AI respects fortress hold inside _joint_sources
+	var battle := BattleController.new()
+	battle.level_id = "oceania_5"
+	battle.battle_time = 60.0
+	var fort := _make_base(Vector2(200, 500), GameManager.Faction.ENEMY_3, 18)
+	fort.base_type = BaseNode.BaseType.FORTRESS
+	fort.max_capacity = 60
+	var ally := _make_base(Vector2(300, 500), GameManager.Faction.ENEMY_3, 18)
+	var target := _make_base(Vector2(500, 500), GameManager.Faction.PLAYER, 20)
+	battle.bases.append_array([fort, ally, target])
+	var ai := AIController.new()
+	ai.setup(battle, GameManager.Faction.ENEMY_3)
+	var js := ai._joint_sources([fort, ally], target)
+	assert_true(not js.has(fort), "El Oportunista no abandona su fortaleza sin llenar en ataques conjuntos")
+	assert_true(js.has(ally), "El aliado normal sí participa como candidato de ataque conjunto")
+
+	# 2. Siege-defense allied reinforcement responds to hostile incoming troops
+	var attacker := _make_base(Vector2(700, 500), GameManager.Faction.PLAYER, 40)
+	var siege_stream := _make_stream(attacker, ally, 35, GameManager.Faction.PLAYER)
+	battle.bases.append(attacker)
+	battle.active_troops.append(siege_stream)
+	var rescuer := _make_base(Vector2(250, 620), GameManager.Faction.ENEMY_3, 25)
+	battle.bases.append(rescuer)
+	ai._rebuild_incoming()
+	var defend_util := ai.evaluate_target_utility(rescuer, ally)
+	assert_true(defend_util > 150.0, "La IA prioriza reforzar una base aliada bajo asedio hostil real")
+
+	# 3. 3-way projected defense accounts for a third faction capturing a neutral target first
+	var neutral_contested := _make_base(Vector2(600, 700), GameManager.Faction.NEUTRAL, 5)
+	var rival_sender := _make_base(Vector2(800, 700), GameManager.Faction.ENEMY_2, 30)
+	var rival_stream := _make_stream(rival_sender, neutral_contested, 25, GameManager.Faction.ENEMY_2)
+	battle.bases.append_array([neutral_contested, rival_sender])
+	battle.active_troops.append(rival_stream)
+	ai._rebuild_incoming()
+	assert_true(ai.get_projected_defense(rescuer, neutral_contested) >= 15.0, "Defensa proyectada a 3 bandas estima la guarnición rival tras capturar neutral")
+
+	# 4. Sea-lane rear-base forwarding from isolated rear base to frontline ally
+	var rear := _make_base(Vector2(50, 900), GameManager.Faction.ENEMY_1, 20)
+	var front := _make_base(Vector2(250, 900), GameManager.Faction.ENEMY_1, 15)
+	var foe := _make_base(Vector2(450, 900), GameManager.Faction.PLAYER, 12)
+	var sea_battle := BattleController.new()
+	sea_battle.battle_time = 60.0
+	sea_battle.bases.append_array([rear, front, foe])
+	sea_battle.level_data = {"sea_lanes": [Vector2i(0, 1), Vector2i(1, 2)]}
+	var sea_ai := AIController.new()
+	sea_ai.setup(sea_battle, GameManager.Faction.ENEMY_1)
+	assert_true(sea_ai.evaluate_target_utility(rear, front) > 50.0, "Base de retaguardia en rutas marítimas envía refuerzos hacia la base aliada del frente")
+
+	for n in [siege_stream, rival_stream, fort, ally, target, attacker, rescuer, neutral_contested, rival_sender, ai, battle, rear, front, foe, sea_ai, sea_battle]:
+		if is_instance_valid(n):
+			n.free()
+
+	# 5. ArmyTab refreshes upgrade cards in-place without rebuilding DOM nodes on purchase
+	GameManager._apply_save({"coins": 5000, "upgrades": {"production_rate": 1}})
+	var ArmyTabScript = load("res://scripts/ui/army_tab.gd")
+	var army_tab = ArmyTabScript.new()
+	add_child(army_tab)
+	var card_before: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_true(card_before != null, "ArmyTab crea la tarjeta de mejora")
+	assert_true(GameManager.buy_upgrade("production_rate"), "La compra de mejora tiene éxito")
+	var card_after: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_equals(card_after, card_before, "ArmyTab actualiza la tarjeta de mejora en sitio sin reconstruirla")
+	army_tab.free()
+
+	GameManager._apply_save(saved)
+
+func test_phase3_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 3 (next_level_for, GeoDatabase sin recurso retenido y AchievementDatabase O(1))")
+	# 1. GameManager.next_level_for resuelve el siguiente nivel en todos los modos
+	assert_equals(GameManager.next_level_for("europe_1"), "europe_2", "next_level_for avanza en campaña")
+	assert_equals(GameManager.next_level_for("daily_20000"), "", "El desafío diario no tiene siguiente nivel secuencial")
+	assert_equals(GameManager.next_level_for("conquest_3"), "conquest_4", "next_level_for avanza en conquista")
+	assert_equals(GameManager.next_level_for("inv_iberia_1"), "inv_iberia_2", "next_level_for avanza en invasión")
+	assert_equals(GameManager.next_level_for(Ascension.level_id(Ascension.MIN_TIER, "europe_1")), Ascension.level_id(Ascension.MIN_TIER, "europe_2"), "next_level_for avanza en ascensión")
+
+	# 2. GeoDatabase carga desde FileAccess sin retener recurso JSON duplicado en ResourceLoader
+	assert_true(GeoDatabase.has_city("madrid"), "GeoDatabase carga ciudades correctamente desde FileAccess")
+	assert_true(GeoDatabase.get_land().size() > 0, "GeoDatabase carga polígonos de tierra")
+	assert_true(GeoDatabase.get_borders().size() > 0, "GeoDatabase carga fronteras")
+	assert_true(not ResourceLoader.has_cached(GeoDatabase.DATA_PATH), "GeoDatabase no retiene el recurso JSON crudo en ResourceLoader")
+
+	# 3. AchievementDatabase.get_by_id usa caché O(1) con resultados exactos
+	assert_equals(AchievementDatabase.get_by_id("first_victory").get("reward", 0), 50, "AchievementDatabase.get_by_id devuelve logro válido")
+	assert_true(AchievementDatabase.get_by_id("nonexistent_achievement_id").is_empty(), "AchievementDatabase.get_by_id devuelve vacío si no existe")
+
+
+
+

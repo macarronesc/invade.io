@@ -66,7 +66,7 @@ var _press_pos: Vector2 = Vector2.ZERO
 ## Base cuya ficha (tropas, producción, ventaja) se muestra tras tocarla
 var _info_base: BaseNode = null
 var _info_timer: float = 0.0
-var _info_box := UIThemeHelper.box(Color(0.06, 0.09, 0.14, 0.92), 20, 0)
+var _overlay_renderer := BattleOverlayRenderer.new()
 ## Medalla de dominio: ganar sin perder ninguna base
 var lost_a_base: bool = false
 ## Logro «Última resistencia»: el jugador llegó a tener 3+ bases y quedó reducido a una
@@ -80,6 +80,12 @@ var _fell_with_troops_out: bool = false
 var _objective_held: float = 0.0
 var _remate_seconds := 0.0
 var _remate_used := false
+var _resolving_arrivals := false
+var _siege_by_target: Dictionary = {}
+var _enemy_bases_buf: Array[BaseNode] = []
+var _sea_lane_adj: Dictionary = {}
+var _sea_lane_source: Variant = null
+const _EMPTY_TROOPS: Array = []
 
 @onready var bases_container: Node2D = get_node_or_null("BasesContainer")
 @onready var troops_container: Node2D = get_node_or_null("TroopsContainer")
@@ -276,9 +282,11 @@ func _process(delta: float) -> void:
 					t.advance(delta)
 			_process_troop_collisions()
 			_frame_troops.assign(active_troops)
+			_resolving_arrivals = true
 			for t in _frame_troops:
 				if _is_alive(t):
 					t.resolve_arrivals()
+			_resolving_arrivals = false
 		_check_decisive_assault()
 		_update_siege_alerts()
 		_check_game_over_conditions()
@@ -376,24 +384,49 @@ func _process_boss(delta: float) -> void:
 			base.float_text("+%d" % reinforcement, BaseNode.MARKER_GOLD)
 			base.queue_redraw()
 
+func _sync_sea_lanes() -> void:
+	var lanes: Variant = level_data.get("sea_lanes")
+	if lanes == _sea_lane_source:
+		return
+	_sea_lane_source = lanes
+	_sea_lane_adj.clear()
+	if lanes == null:
+		return
+	for route in lanes:
+		var a_idx: int = route.x
+		var b_idx: int = route.y
+		if a_idx >= 0 and a_idx < bases.size() and b_idx >= 0 and b_idx < bases.size():
+			var ba := bases[a_idx]
+			var bb := bases[b_idx]
+			if not _sea_lane_adj.has(ba):
+				_sea_lane_adj[ba] = {}
+			if not _sea_lane_adj.has(bb):
+				_sea_lane_adj[bb] = {}
+			_sea_lane_adj[ba][bb] = true
+			_sea_lane_adj[bb][ba] = true
+
 func can_dispatch(from_base: BaseNode, to_base: BaseNode) -> bool:
 	if from_base == to_base:
 		return false
 	if not level_data.has("sea_lanes"):
 		return true
-	var a := bases.find(from_base)
-	var b := bases.find(to_base)
-	return level_data["sea_lanes"].has(Vector2i(a, b)) or level_data["sea_lanes"].has(Vector2i(b, a))
+	_sync_sea_lanes()
+	return _sea_lane_adj.has(from_base) and _sea_lane_adj[from_base].has(to_base)
 
 func _update_siege_alerts() -> void:
-	var by_target := {}
+	for bucket in _siege_by_target.values():
+		bucket.clear()
 	for t in active_troops:
 		if _is_alive(t) and is_instance_valid(t.target_base):
-			if not by_target.has(t.target_base):
-				by_target[t.target_base] = []
-			by_target[t.target_base].append(t)
+			var bucket: Array
+			if _siege_by_target.has(t.target_base):
+				bucket = _siege_by_target[t.target_base]
+			else:
+				bucket = []
+				_siege_by_target[t.target_base] = bucket
+			bucket.append(t)
 	for b in bases:
-		b.update_siege_status(by_target.get(b, []))
+		b.update_siege_status(_siege_by_target.get(b, _EMPTY_TROOPS))
 
 ## Tropa en juego: no liberada, no pendiente de borrar y con unidades
 static func _is_alive(t) -> bool:
@@ -402,34 +435,35 @@ static func _is_alive(t) -> bool:
 func _incoming_player_troops(target: BaseNode) -> Array:
 	var total := 0
 	var is_close := false
+	var close_dist_sq := (target.radius + 200.0) * (target.radius + 200.0)
 	for t in active_troops:
 		if _is_alive(t) and t.faction == GameManager.Faction.PLAYER and t.target_base == target:
 			total += t.count
-			if t.global_position.distance_to(target.global_position) <= target.radius + 200.0:
+			if t.global_position.distance_squared_to(target.global_position) <= close_dist_sq:
 				is_close = true
 	return [total, is_close]
 
 func _check_decisive_assault() -> void:
 	if _remate_used or GameManager.settings["reduced_motion"]:
 		return
-	var enemy_bases: Array[BaseNode] = []
+	_enemy_bases_buf.clear()
 	for b in bases:
 		if b.faction != GameManager.Faction.PLAYER and b.faction != GameManager.Faction.NEUTRAL:
-			enemy_bases.append(b)
+			_enemy_bases_buf.append(b)
 
 	# Si la cámara lenta ya está activa, verificar si el asalto decisivo ha concluido o fracasado
 	if is_slow_motion_active:
-		if enemy_bases.size() > 1 or (enemy_bases.size() == 1 and _incoming_player_troops(enemy_bases[0])[0] == 0):
+		if _enemy_bases_buf.size() > 1 or (_enemy_bases_buf.size() == 1 and _incoming_player_troops(_enemy_bases_buf[0])[0] == 0):
 			is_slow_motion_active = false
 		return
 
 	# Caso 1: Asalto decisivo sobre la última base enemiga
-	if enemy_bases.size() == 1:
-		var incoming = _incoming_player_troops(enemy_bases[0])
-		if incoming[0] > enemy_bases[0].get_effective_defense() and incoming[1]:
+	if _enemy_bases_buf.size() == 1:
+		var incoming = _incoming_player_troops(_enemy_bases_buf[0])
+		if incoming[0] > _enemy_bases_buf[0].get_effective_defense() and incoming[1]:
 			start_slow_motion()
 	# Caso 2: Golpe de gracia sobre la última tropa hostil (0 bases enemigas)
-	elif enemy_bases.is_empty():
+	elif _enemy_bases_buf.is_empty():
 		var any_enemy := false
 		var any_close := false
 		for et in active_troops:
@@ -439,7 +473,8 @@ func _check_decisive_assault() -> void:
 			var pb = et.target_base
 			if not is_instance_valid(pb) or pb.faction != GameManager.Faction.PLAYER or et.count > pb.get_effective_defense():
 				return
-			if et.global_position.distance_to(pb.global_position) <= pb.radius + 200.0:
+			var r_sq: float = (pb.radius + 200.0) * (pb.radius + 200.0)
+			if et.global_position.distance_squared_to(pb.global_position) <= r_sq:
 				any_close = true
 		if any_enemy and any_close:
 			start_slow_motion()
@@ -447,75 +482,22 @@ func _check_decisive_assault() -> void:
 ## ponytail: compara pares de órdenes, hasta 8 paquetes por orden; usar una rejilla espacial
 ## si se añaden mapas con cientos de órdenes simultáneas.
 func _process_troop_collisions() -> void:
-	var n = active_troops.size()
-	for i in n:
-		var t1 = active_troops[i]
-		if not _is_alive(t1) or t1.packets.is_empty():
-			continue
-		for j in range(i + 1, n):
-			var t2 = active_troops[j]
-			if not _is_alive(t2) or t2.packets.is_empty():
-				continue
-			if t1.faction == t2.faction or t1.faction == GameManager.Faction.NEUTRAL or t2.faction == GameManager.Faction.NEUTRAL:
-				continue
-			if t1.origin_base == t2.target_base and t1.target_base == t2.origin_base:
-				_resolve_head_on(t1, t2)
-			else:
-				_resolve_crossing(t1, t2)
-			if not _is_alive(t1):
-				break
-
+	CombatResolver.resolve_all(active_troops, clash_flashes)
 	for t in active_troops.duplicate():
 		if is_instance_valid(t) and t.count <= 0 and not t.packets.is_empty():
 			_destroy_troop(t)
 
 func _resolve_head_on(t1: Troop, t2: Troop) -> void:
-	var separation := (t2.start_pos - t1.start_pos).dot(t1.move_dir)
-	if separation <= 0.0:
-		return
-	while true:
-		var f1 = t1.front_index()
-		var f2 = t2.front_index()
-		if f1 < 0 or f2 < 0:
-			return
-		var d1 = t1.packet_dist(f1)
-		var d2 = t2.packet_dist(f2)
-		if d1 < 0.0 or d2 < 0.0 or separation - d1 - d2 > HEAD_ON_RANGE:
-			return
-		_clash(t1, f1, t2, f2)
+	CombatResolver.resolve_head_on(t1, t2, clash_flashes)
 
 func _resolve_crossing(t1: Troop, t2: Troop) -> void:
-	var r = t1.move_dir * t1.path_length
-	var s = t2.move_dir * t2.path_length
-	var denom = r.cross(s)
-	if absf(denom) < 0.0001:
-		if t1.move_dir.dot(t2.move_dir) < -0.999 and absf((t2.start_pos - t1.start_pos).cross(t1.move_dir)) < 1.0:
-			_resolve_head_on(t1, t2)
-		return
-	var qp = t2.start_pos - t1.start_pos
-	var k1 = qp.cross(s) / denom
-	var k2 = qp.cross(r) / denom
-	if k1 < 0.0 or k1 > 1.0 or k2 < 0.0 or k2 > 1.0:
-		return
-	var near1 = t1.packets_near(k1 * t1.path_length)
-	var near2 = t2.packets_near(k2 * t2.path_length)
-	var a := 0
-	var b := 0
-	while a < near1.size() and b < near2.size():
-		_clash(t1, near1[a], t2, near2[b])
-		if t1.packets[near1[a]] <= 0:
-			a += 1
-		if t2.packets[near2[b]] <= 0:
-			b += 1
+	CombatResolver.resolve_crossing(t1, t2, clash_flashes)
 
 func _clash(t1: Troop, i1: int, t2: Troop, i2: int) -> void:
-	var dmg = mini(t1.packets[i1], t2.packets[i2])
-	clash_flashes.append({"pos": (t1.packet_position(i1) + t2.packet_position(i2)) * 0.5, "timer": CLASH_FLASH_TIME})
-	t1.damage_packet(i1, dmg)
-	t2.damage_packet(i2, dmg)
-	AudioManager.play_troop_absorb(false)
+	CombatResolver.clash(t1, i1, t2, i2, clash_flashes)
 
 func _destroy_troop(t: Troop) -> void:
+	t.is_active = false
 	active_troops.erase(t)
 	if t.is_inside_tree():
 		t.queue_free()
@@ -625,6 +607,9 @@ func _handle_drag(pos: Vector2) -> void:
 		hovered_target = null
 
 func _confirm_chained_candidate() -> void:
+	if not is_instance_valid(candidate_chained_base) or candidate_chained_base.faction != GameManager.Faction.PLAYER:
+		candidate_chained_base = null
+		return
 	_add_selected_source(candidate_chained_base)
 	candidate_chained_base = null
 	AudioManager.play_click()
@@ -647,7 +632,7 @@ func _handle_release(pos: Vector2) -> void:
 
 	var target = _get_base_at(pos)
 	# Una base aliada candidata se suma al asalto combinado si soltamos sobre otro objetivo
-	if candidate_chained_base and target != candidate_chained_base:
+	if is_instance_valid(candidate_chained_base) and candidate_chained_base.faction == GameManager.Faction.PLAYER and target != candidate_chained_base:
 		_add_selected_source(candidate_chained_base)
 	candidate_chained_base = null
 
@@ -731,7 +716,8 @@ func _on_base_captured(base: BaseNode, prev_faction: int, new_faction: int) -> v
 		if not bases.any(func(b): return b.faction == GameManager.Faction.PLAYER):
 			_fell_with_troops_out = active_troops.any(func(t): return _is_alive(t) and t.faction == GameManager.Faction.PLAYER)
 	_update_level_objective(0.0)
-	_check_game_over_conditions()
+	if not _resolving_arrivals:
+		_check_game_over_conditions()
 
 func _check_game_over_conditions() -> void:
 	if is_game_over:
@@ -837,6 +823,7 @@ func objective_text() -> String:
 	return LocaleStrings.text(level_data["objective"]) % maxi(0, seconds)
 
 func _battle_result(outcome: String) -> Dictionary:
+	var mode := LevelDatabase.mode_of(level_id)
 	return {
 		"level_id": level_id,
 		"outcome": outcome,
@@ -844,10 +831,10 @@ func _battle_result(outcome: String) -> Dictionary:
 		"speed": _max_speed,
 		"captures": _captured_bases.size(),
 		"gold": defeat_gold if outcome == "loss" else 0,
-		"is_daily_challenge": LevelDatabase.mode_of(level_id) == "daily",
-		"is_conquest": LevelDatabase.mode_of(level_id) == "conquest",
-		"is_invasion": LevelDatabase.mode_of(level_id) == "invasion",
-		"is_ascension": LevelDatabase.mode_of(level_id) == "ascension",
+		"is_daily_challenge": mode == "daily",
+		"is_conquest": mode == "conquest",
+		"is_invasion": mode == "invasion",
+		"is_ascension": mode == "ascension",
 	}
 
 func _trigger_defeat() -> void:
@@ -860,8 +847,8 @@ func _trigger_defeat() -> void:
 	AudioManager.stop_music()
 	AudioManager.play_defeat()
 	GameManager.haptic(120)
-	EventBus.battle_finished.emit(_battle_result("loss"))
 	EventBus.battle_lost.emit()
+	EventBus.battle_finished.emit(_battle_result("loss"))
 	GameManager.end_save_batch()
 
 ## Consejo tras una derrota, a partir de un hecho observado en la batalla
@@ -890,255 +877,48 @@ func get_faction_troop_counts() -> Dictionary:
 # =========================================================================
 
 func get_bezier_control_point(p0: Vector2, p2: Vector2, vel: Vector2 = Vector2.ZERO) -> Vector2:
-	var mid = (p0 + p2) * 0.5
-	var diff = p2 - p0
-	var dist = diff.length()
-	if dist < 2.0:
-		return mid
-	var normal = Vector2(-diff.y, diff.x) / dist
-	# Deformación lateral elástica basada en la velocidad de arrastre (recta en reposo)
-	var vel_offset = clampf(vel.dot(normal) * 0.12, -ARROW_MAX_BEND, ARROW_MAX_BEND)
-	var bow_amount = sin(marching_dots_phase * TAU) * 2.5
-	var max_bend := minf(ARROW_MAX_BEND, dist * ARROW_BEND_RATIO)
-	return mid + normal * clampf(vel_offset + bow_amount, -max_bend, max_bend)
+	return BattleOverlayRenderer.get_bezier_control_point(p0, p2, vel, marching_dots_phase)
 
 func evaluate_quadratic_bezier(p0: Vector2, p1: Vector2, p2: Vector2, t: float) -> Vector2:
-	var u = 1.0 - t
-	return u * u * p0 + 2.0 * u * t * p1 + t * t * p2
+	return BattleOverlayRenderer.evaluate_quadratic_bezier(p0, p1, p2, t)
 
 func sample_bezier_points(p0: Vector2, p1: Vector2, p2: Vector2, segments: int = 24) -> PackedVector2Array:
-	var pts = PackedVector2Array()
-	pts.resize(segments + 1)
-	for i in range(segments + 1):
-		pts[i] = evaluate_quadratic_bezier(p0, p1, p2, float(i) / float(segments))
-	return pts
+	return BattleOverlayRenderer.sample_bezier_points(p0, p1, p2, segments)
 
 func _build_arrow_ribbon(curve_pts: PackedVector2Array, start_width: float, end_width: float) -> PackedVector2Array:
-	var n := curve_pts.size()
-	var polygon := PackedVector2Array()
-	polygon.resize(n * 2)
-	for i in n:
-		var t := float(i) / float(n - 1)
-		var pt := curve_pts[i]
-		var tangent := ((curve_pts[i + 1] - pt) if i < n - 1 else (pt - curve_pts[i - 1])).normalized()
-		var normal := Vector2(-tangent.y, tangent.x)
-		var half_width := lerpf(start_width, end_width, t) * 0.5
-		polygon[i] = pt + normal * half_width
-		polygon[n * 2 - 1 - i] = pt - normal * half_width
-	return polygon
+	return BattleOverlayRenderer.build_arrow_ribbon(curve_pts, start_width, end_width)
+
+static func _arrow_strip_indices(n: int) -> PackedInt32Array:
+	return BattleOverlayRenderer.arrow_strip_indices(n)
 
 ## Tropas que se lanzarían al soltar ahora mismo desde las bases seleccionadas que siguen siendo nuestras
 func get_pending_attack_count(target: BaseNode = null) -> int:
 	var total := 0
 	for src in selected_sources:
-		if src.faction == GameManager.Faction.PLAYER and (target == null or can_dispatch(src, target)):
+		if is_instance_valid(src) and src.faction == GameManager.Faction.PLAYER and (target == null or can_dispatch(src, target)):
 			total += maxi(0, src.troops - 1)
 	return total
 
-func _draw_slice_overlay(canvas: CanvasItem) -> void:
-	for seg in slice_trail_segments:
-		var alpha = clampf(seg["alpha"], 0.0, 1.0)
-		var p1 = canvas.to_local(seg["p1"])
-		var p2 = canvas.to_local(seg["p2"])
-		canvas.draw_line(p1, p2, Color(0.2, 0.85, 1.0, alpha * 0.4), SLICE_WIDTH * 1.8, true)
-		canvas.draw_line(p1, p2, Color(1.0, 1.0, 1.0, alpha * 0.95), SLICE_WIDTH, true)
-
-	for flash in slice_cut_flash_effects:
-		var f_pos = canvas.to_local(flash["pos"])
-		var ratio = flash["timer"] / CUT_FLASH_TIME
-		var f_r = 22.0 * (1.0 - ratio) + 6.0
-		canvas.draw_circle(f_pos, f_r, Color(1.0, 1.0, 1.0, ratio * 0.6))
-		canvas.draw_circle(f_pos, f_r * 0.5, Color(0.2, 0.85, 1.0, ratio * 0.9))
-		canvas.draw_line(f_pos - Vector2(f_r * 1.3, 0), f_pos + Vector2(f_r * 1.3, 0), Color.WHITE, 2.0, true)
-		canvas.draw_line(f_pos - Vector2(0, f_r * 1.3), f_pos + Vector2(0, f_r * 1.3), Color.WHITE, 2.0, true)
-
-	for clash in clash_flashes:
-		var c_pos = canvas.to_local(clash["pos"])
-		var k = 1.0 - clash["timer"] / CLASH_FLASH_TIME
-		canvas.draw_arc(c_pos, 10.0 + k * 26.0, 0, TAU, 24, Color(1.0, 0.9, 0.6, 1.0 - k), 3.0, true)
-		for s in 6:
-			var dir = Vector2.from_angle(s * TAU / 6.0 + 0.4)
-			canvas.draw_line(c_pos + dir * (6.0 + k * 18.0), c_pos + dir * (14.0 + k * 26.0), Color(1, 1, 1, 1.0 - k), 3.0, true)
-
 func _draw() -> void:
-	_draw_sea_lanes()
+	BattleOverlayRenderer.draw_sea_lanes(self)
 	# Sin nodo overlay separado (tests unitarios): dibujar flechas y cortes directamente
 	if not arrow_overlay:
 		_draw_drag_overlay()
 
 func _draw_drag_overlay() -> void:
-	var canvas: CanvasItem = arrow_overlay if is_instance_valid(arrow_overlay) else self
-	_draw_marching_routes(canvas)
-	_draw_slice_overlay(canvas)
-	_draw_base_info(canvas)
-
-	if not is_dragging or selected_sources.is_empty():
-		return
-
-	var player_color = GameManager.faction_color(GameManager.Faction.PLAYER)
-	var end_global = hovered_target.global_position if hovered_target else drag_current_pos
-	var end_pt = canvas.to_local(end_global)
-
-	for src in selected_sources:
-		if hovered_target and not can_dispatch(src, hovered_target):
-			continue
-		_draw_arrow(canvas, canvas.to_local(src.global_position), end_pt, player_color)
-
-	if hovered_target:
-		_draw_target_preview(canvas, hovered_target)
+	var canvas: Node2D = arrow_overlay if is_instance_valid(arrow_overlay) else self
+	_overlay_renderer.draw_overlay(self, canvas)
 
 func _draw_arrow(canvas: CanvasItem, start_pt: Vector2, end_pt: Vector2, player_color: Color) -> void:
-	var dist = start_pt.distance_to(end_pt)
-	if dist < 10.0:
-		return
-	var p1 = get_bezier_control_point(start_pt, end_pt, drag_velocity)
-	var curve_pts = sample_bezier_points(start_pt, p1, end_pt, clampi(int(dist / 14.0), 16, 36))
+	_overlay_renderer.draw_arrow(self, canvas, start_pt, end_pt, player_color)
 
-	# Bound curves and pre-triangulate the ribbons: fast short swipes can fold their offset edges.
-	var glow_poly := _build_arrow_ribbon(curve_pts, 20.0, 6.5)
-	var core_poly := _build_arrow_ribbon(curve_pts, 13.0, 3.5)
-	var glow_color := Color(1.0, 1.0, 1.0, 0.28)
-	var core_color := Color(player_color, 0.92)
-	var glow_indices := Geometry2D.triangulate_polygon(glow_poly)
-	var core_indices := Geometry2D.triangulate_polygon(core_poly)
-	if glow_indices.is_empty() or core_indices.is_empty():
-		canvas.draw_polyline(curve_pts, glow_color, 20.0, true)
-		canvas.draw_polyline(curve_pts, core_color, 10.0, true)
-	else:
-		RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), glow_indices, glow_poly, PackedColorArray([glow_color]))
-		RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), core_indices, core_poly, PackedColorArray([core_color]))
-
-	# 2. Puntos animados fluidos (Marching Dots)
-	var num_dots = clampi(int(dist / 38.0), 6, 14)
-	for d in num_dots:
-		var t_dot = fmod(marching_dots_phase + float(d) / float(num_dots), 1.0)
-		if t_dot < 0.05 or t_dot > 0.93:
-			continue
-		var dot_pos = evaluate_quadratic_bezier(start_pt, p1, end_pt, t_dot)
-		var dot_r = lerpf(4.5, 2.4, t_dot)
-		canvas.draw_circle(dot_pos, dot_r + 1.5, Color(1.0, 1.0, 1.0, 0.35))
-		canvas.draw_circle(dot_pos, dot_r, Color.WHITE)
-
-	# 3. Cabeza de flecha poligonal orientada
-	if dist > 20.0:
-		var arrow_dir = (end_pt - evaluate_quadratic_bezier(start_pt, p1, end_pt, 0.92)).normalized()
-		if arrow_dir.length_squared() < 0.01:
-			arrow_dir = (end_pt - start_pt).normalized()
-		var arrow_normal = Vector2(-arrow_dir.y, arrow_dir.x)
-		var size = 22.0
-		var p_wing1 = end_pt - arrow_dir * size + arrow_normal * (size * 0.52)
-		var p_notch = end_pt - arrow_dir * (size * 0.72)
-		var p_wing2 = end_pt - arrow_dir * size - arrow_normal * (size * 0.52)
-		canvas.draw_polyline(PackedVector2Array([end_pt, p_wing1, p_notch, p_wing2, end_pt]), Color.WHITE, 2.0, true)
-		canvas.draw_colored_polygon(PackedVector2Array([end_pt, p_wing1, p_notch, p_wing2]), Color(player_color, 0.98))
-		canvas.draw_colored_polygon(PackedVector2Array([end_pt, p_wing1, p_notch]), Color(1.0, 1.0, 1.0, 0.3))
-
-## Segundos hasta que el grueso del ataque llega al objetivo desde la base más lejana
-## seleccionada (incluye la salida escalonada de los paquetes)
+## Segundos hasta que el grueso del ataque llega al objetivo desde la base más lejana seleccionada
 func estimate_arrival_seconds(target: BaseNode) -> float:
-	var seconds := 0.0
-	var travel_mult := float(level_data.get("travel_multiplier", 1.0))
-	for src in selected_sources:
-		if src.faction != GameManager.Faction.PLAYER or not can_dispatch(src, target):
-			continue
-		var speed := Troop.BASE_SPEED * travel_mult * GameManager.get_troop_speed_multiplier()
-		seconds = maxf(seconds, Troop.arrival_seconds(src.global_position.distance_to(target.global_position), target.radius, src.troops - 1, speed))
-	return seconds
+	return CombatResolver.estimate_arrival_seconds(self, target)
 
 ## Estimación conservadora: producción y fuerzas que ya llegarán antes de nuestra orden.
-## ponytail: no predice choques ni cambios de dueño; por eso la interfaz dice «estimado».
 func estimate_target_defense(target: BaseNode) -> float:
-	var seconds := estimate_arrival_seconds(target)
-	var defense := target.defense_after(seconds)
-	for t in active_troops:
-		if _is_alive(t) and t.target_base == target and t.remaining_seconds() <= seconds:
-			defense += t.count * target.get_defense_multiplier() if t.faction == target.faction else -t.count
-	return maxf(0.0, defense)
-
-## Anillo sobre el objetivo que anticipa el resultado con la defensa estimada al llegar:
-## verde si sobra fuerza, dorado si es ajustado, rojo con lo que falta, gris si no hay ruta
-func _draw_target_preview(canvas: CanvasItem, target: BaseNode) -> void:
-	var map_colors: Dictionary = UIThemeHelper.PALETTES.light if _map_is_light else UIThemeHelper.PALETTES.dark
-	var h_pos = canvas.to_local(target.global_position)
-	var ring_r: float = target.radius + 16.0
-	if not GameManager.settings["reduced_motion"]:
-		ring_r *= 1.0 + sin(marching_dots_phase * TAU * 2.0) * 0.04
-	var attack := get_pending_attack_count(target)
-	var ring_color: Color
-	var text: String
-	if not selected_sources.any(func(source): return can_dispatch(source, target)):
-		ring_color = map_colors.neutral
-		text = LocaleStrings.text("no_route")
-	elif target.faction == GameManager.Faction.PLAYER:
-		ring_color = Color(0.55, 0.85, 1.0)
-		text = "+%d" % attack
-	else:
-		# Misma regla que BaseNode.receive_troops: se conquista al superar la defensa (puede ser x.5)
-		var defense := estimate_target_defense(target)
-		var margin := attack - ceili(defense)
-		if attack <= defense:
-			ring_color = map_colors.danger
-			text = LocaleStrings.text("troops_missing") % maxi(1, -margin)
-		elif margin < maxi(3, ceili(defense * 0.15)):
-			ring_color = map_colors.gold
-			text = LocaleStrings.text("attack_tight") % maxi(1, margin)
-		else:
-			ring_color = map_colors.success
-			text = LocaleStrings.text("attack_estimated") % margin
-	canvas.draw_circle(h_pos, ring_r, Color(ring_color, 0.10))
-	canvas.draw_arc(h_pos, ring_r, 0, TAU, 48, Color(ring_color, 0.95), 4.0, true)
-	_draw_map_text(canvas, h_pos + Vector2(0, -ring_r - 16.0), text, 34, ring_color)
+	return CombatResolver.estimate_target_defense(self, target)
 
 static func _draw_map_text(canvas: CanvasItem, center: Vector2, text: String, size: int, color: Color) -> void:
-	var font := UIThemeHelper.bold_font()
-	size = UIThemeHelper.scaled_font_size(size)
-	var width := 400.0 * UIThemeHelper.font_scale()
-	var pos := center - Vector2(width * 0.5, 0.0)
-	canvas.draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, 8, Color(0, 0, 0, 0.75))
-	canvas.draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, color)
-
-## Ficha de la base tocada: nombre, tropas / capacidad, producción y ventaja especial
-func _draw_base_info(canvas: CanvasItem) -> void:
-	if _info_timer <= 0.0 or not is_instance_valid(_info_base):
-		return
-	var b := _info_base
-	var alpha := clampf(_info_timer / 0.3, 0.0, 1.0)
-	var lines: PackedStringArray = [b.base_name, LocaleStrings.text("info_troops") % [b.troops, b.max_capacity]]
-	if b.faction != GameManager.Faction.NEUTRAL:
-		lines[1] += "  ·  " + (LocaleStrings.text("info_full") if b.is_full() else LocaleStrings.text("info_rate") % b.get_production_rate())
-	var perk := b.perk_text()
-	if perk != "":
-		lines.append(perk)
-	var font := UIThemeHelper.bold_font()
-	var font_size := UIThemeHelper.scaled_font_size(28)
-	var line_height := UIThemeHelper.scaled_font_size(38)
-	var width := 0.0
-	for line in lines:
-		width = maxf(width, font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
-	var size := Vector2(width + 48.0, 20.0 + lines.size() * line_height)
-	var top := b.global_position + Vector2(-size.x * 0.5, -b.radius - 40.0 - size.y)
-	if top.y < 260.0:
-		top.y = b.global_position.y + b.radius + 40.0
-	top.x = clampf(top.x, map_rect.position.x + 16.0, map_rect.end.x - 16.0 - size.x)
-	var rect := Rect2(canvas.to_local(top), size)
-	_info_box.bg_color.a = 0.92 * alpha
-	canvas.draw_style_box(_info_box, rect)
-	for i in lines.size():
-		var color := BaseNode.MARKER_GOLD if i == 2 else Color(1, 1, 1, 1.0 if i == 0 else 0.8)
-		canvas.draw_string(font, rect.position + Vector2(24.0, 44.0 + i * line_height), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(color, alpha))
-
-## Mientras se traza un corte, las rutas de tus tropas en marcha se ven tenues
-func _draw_marching_routes(canvas: CanvasItem) -> void:
-	if not is_slicing:
-		return
-	var color := Color(GameManager.faction_color(GameManager.Faction.PLAYER), 0.35)
-	for t in active_troops:
-		if _is_alive(t) and t.faction == GameManager.Faction.PLAYER and not t.is_retreating:
-			canvas.draw_dashed_line(canvas.to_local(t.global_position), canvas.to_local(t.start_pos + t.move_dir * t.path_length), color, 3.0, 10.0, true)
-
-## Sólo las rutas marítimas obligatorias: el resto del mapa queda limpio
-func _draw_sea_lanes() -> void:
-	# El cian brillante se pierde sobre el mar claro: cada tema recibe una ruta legible.
-	var lane_color := Color("0a6685") if _map_is_light else Color("62cbf2")
-	for route in level_data.get("sea_lanes", []):
-		draw_dashed_line(bases[route.x].position, bases[route.y].position, Color(lane_color, 0.9), 3.0, 12.0, true)
+	BattleOverlayRenderer.draw_map_text(canvas, center, text, size, color)

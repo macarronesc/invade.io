@@ -55,21 +55,31 @@ static func regular_font() -> FontVariation:
 static func _weighted_font(weight: int) -> FontVariation:
 	var base: FontVariation = load("res://assets/fonts/game_font.tres")
 	var font := FontVariation.new()
-	font.base_font = base.base_font
+	if base != null:
+		font.base_font = base.base_font
+	else:
+		font.base_font = load("res://assets/fonts/Fredoka.ttf")
 	var script: FontVariation = _script_font(LocaleStrings.lang, weight)
+	var script_is_primary := LanguageCatalog.uses_primary_font(LocaleStrings.lang) and script != null
 	# Some scripts (Vietnamese, Turkish) have letters Fredoka does not cover. Using Noto as
 	# the primary face for those locales avoids mixed glyphs inside a single word.
-	if LanguageCatalog.uses_primary_font(LocaleStrings.lang) and script != null:
+	if script_is_primary:
 		font.base_font = script
 	font.variation_opentype = {FONT_WEIGHT_TAG: weight}
 	var fallbacks: Array[Font] = []
-	for f in base.fallbacks:
-		fallbacks.append(f)
+	if base != null:
+		for f in base.fallbacks:
+			if f != null:
+				fallbacks.append(f)
+	else:
+		for path in ["res://assets/fonts/NotoSansSymbols2-stars.ttf", "res://assets/fonts/NotoColorEmoji-subset.ttf"]:
+			if ResourceLoader.exists(path):
+				fallbacks.append(load(path))
 	for name in LanguageCatalog.name_fonts():
 		var path: String = LanguageCatalog.FONT_DIR + name
 		if ResourceLoader.exists(path):
 			fallbacks.append(load(path))
-	if script != null:
+	if script != null and not script_is_primary:
 		fallbacks.append(script)
 	font.fallbacks = fallbacks
 	return font
@@ -763,8 +773,12 @@ static func create_modal_card(title: String, body: String, button_text: String, 
 			var body_node = body_ref.get_ref()
 			var body_text = text_ref.get_ref()
 			var root_node = root_ref.get_ref()
+			var panel_node = panel_ref.get_ref()
 			if body_node and body_text and root_node:
-				var max_body := maxf(160.0, root_node.get_viewport_rect().size.y - 320.0)
+				var view_size: Vector2 = root_node.get_viewport_rect().size
+				if panel_node and view_size.x > 0.0:
+					panel_node.custom_minimum_size.x = minf(880.0, maxf(320.0, view_size.x - 64.0))
+				var max_body := maxf(160.0, view_size.y - 320.0)
 				body_node.custom_minimum_size.y = minf(body_text.get_combined_minimum_size().y, max_body)
 		fit_body.call_deferred()
 		if root.is_inside_tree():
@@ -888,3 +902,16 @@ static func animate_modal_pop_out(modal: Control, on_complete: Callable = Callab
 		if on_complete.is_valid():
 			on_complete.call()
 	)
+
+## Dibuja el anillo dorado pulsante sobre un nodo seleccionado en los mapas del menú.
+static func draw_selection_ring(canvas: CanvasItem, center: Vector2, base_radius: float, pulse_time: float) -> void:
+	var r := base_radius + sin(pulse_time) * 3.0
+	canvas.draw_circle(center, r, Color(colors.gold, 0.14))
+	canvas.draw_arc(center, r, 0, TAU, 48, colors.gold, 4.0, true)
+
+## Devuelve true si el evento de entrada debe reactivar la animación en reposo.
+static func is_wake_input(event: InputEvent) -> bool:
+	return event is InputEventScreenDrag \
+		or (event is InputEventScreenTouch and event.pressed) \
+		or (event is InputEventMouseButton and event.pressed) \
+		or (event is InputEventKey and event.pressed)

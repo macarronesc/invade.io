@@ -41,7 +41,9 @@ var production_bonus: float = 1.0
 var is_capital: bool = false
 var is_boss: bool = false
 
-var fortress_absorbed_damage: int = 0
+const DEFENSE_EPS := 1e-4
+
+var fortress_absorbed_damage: float = 0.0
 ## Ángulo de los puntos que orbitan el anillo: giran a la velocidad de producción
 var orbit_angle: float = 0.0
 
@@ -88,6 +90,7 @@ func _ready() -> void:
 func _on_battle_ended() -> void:
 	is_active = false
 	is_under_siege = false
+	reinforce_progress = -1.0
 	_dirty = true
 
 func get_type_production_multiplier() -> float:
@@ -338,24 +341,25 @@ func send_troops() -> int:
 func receive_troops(incoming_faction: int, count: int) -> void:
 	pulse_scale = 1.25
 	if incoming_faction == faction:
-		# Refuerzo aliado
+		# Refuerzo aliado (conserva el daño parcial absorbido para no curarlo gratis con 1 tropa)
 		troops += count
-		fortress_absorbed_damage = 0
 		_bump(Vector2(1.08, 0.94), Vector2(1.2, -1.2), 2.2)
 		AudioManager.play_troop_absorb(true)
 	else:
 		var m := get_defense_multiplier()
 		var power := get_defense_power()
-		if count < power:
+		if float(count) + DEFENSE_EPS < power:
 			# Resistencia: la fortaleza puede absorber impactos parciales en un defensor
-			var remaining := power - count
-			troops = ceili(remaining / m)
-			fortress_absorbed_damage = int(round(troops * m - remaining))
+			var remaining := power - float(count)
+			troops = ceili(remaining / m - DEFENSE_EPS)
+			fortress_absorbed_damage = maxf(0.0, troops * m - remaining)
+			if absf(fortress_absorbed_damage - roundf(fortress_absorbed_damage)) <= DEFENSE_EPS:
+				fortress_absorbed_damage = roundf(fortress_absorbed_damage)
 			_bump(Vector2(1.14, 0.88), Vector2(2.0, -2.0), 3.8)
 			AudioManager.play_troop_absorb(false)
-		elif float(count) == power:
+		elif absf(float(count) - power) <= DEFENSE_EPS:
 			troops = 0
-			fortress_absorbed_damage = 0
+			fortress_absorbed_damage = 0.0
 			if faction != GameManager.Faction.NEUTRAL:
 				_change_faction(GameManager.Faction.NEUTRAL)
 			else:
@@ -364,8 +368,8 @@ func receive_troops(incoming_faction: int, count: int) -> void:
 				AudioManager.play_troop_absorb(false)
 		else:
 			# Conquista
-			troops = maxi(1, count - ceili(power))
-			fortress_absorbed_damage = 0
+			troops = maxi(1, count - ceili(power - DEFENSE_EPS))
+			fortress_absorbed_damage = 0.0
 			if incoming_faction == GameManager.Faction.PLAYER and GameManager.get_capture_garrison() > 0:
 				troops += GameManager.get_capture_garrison()
 				float_text("+%d" % GameManager.get_capture_garrison(), Color.WHITE)

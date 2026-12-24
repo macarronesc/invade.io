@@ -11,6 +11,8 @@ const WIDTH := 680.0
 ## Margen bajo la cabecera de batalla si no se puede medir (nivel, regla y estrellas)
 const BATTLE_TOP_OFFSET := 260.0
 
+const MAX_QUEUE := 16
+
 var _queue: Array[Dictionary] = []
 var _showing: bool = false
 var _font_scale := -1.0
@@ -47,13 +49,20 @@ func _on_save_status_changed() -> void:
 
 func _on_achievement_unlocked(id: String) -> void:
 	var a := AchievementDatabase.get_by_id(id)
+	if a.is_empty():
+		return
 	var secret := AchievementDatabase.is_hidden(a)
 	show_toast("✨" if secret else "trophy", LocaleStrings.text("toast_secret_achievement" if secret else "toast_achievement"), AchievementDatabase.achievement_title(a))
 
-func show_toast(icon: String, title: String, body: String, during_battle: bool = false) -> void:
-	_queue.append({"icon": icon, "title": title, "body": body})
+func _is_active_battle() -> bool:
 	var scene := get_tree().current_scene
-	if not during_battle and scene is BattleController and not scene.is_game_over:
+	return scene is BattleController and not scene.is_game_over
+
+func show_toast(icon: String, title: String, body: String, during_battle: bool = false) -> void:
+	if _queue.size() >= MAX_QUEUE:
+		_queue.pop_front()
+	_queue.append({"icon": icon, "title": title, "body": body, "during_battle": during_battle})
+	if not during_battle and _is_active_battle():
 		return # Los logros se celebran al terminar, sin tapar decisiones tácticas.
 	if not _showing:
 		_show_next()
@@ -62,12 +71,21 @@ func flush() -> void:
 	if not _showing:
 		_show_next()
 
+func _pop_eligible() -> Dictionary:
+	var in_battle := _is_active_battle()
+	for i in _queue.size():
+		if not in_battle or bool(_queue[i].get("during_battle", false)):
+			var item: Dictionary = _queue[i]
+			_queue.remove_at(i)
+			return item
+	return {}
+
 func _show_next() -> void:
-	if _queue.is_empty():
+	var data := _pop_eligible()
+	if data.is_empty():
 		_showing = false
 		return
 	_showing = true
-	var data: Dictionary = _queue.pop_front()
 	var view_w := get_viewport().get_visible_rect().size.x
 	var width := minf(WIDTH, view_w - UIThemeHelper.PAGE_MARGIN * 2)
 	var card := _build_card(data, width)
@@ -80,7 +98,8 @@ func _show_next() -> void:
 		card.queue_free()
 		_show_next.call_deferred()
 		return
-	AudioManager.play_star_reveal(2)
+	if data["icon"] != "⚠":
+		AudioManager.play_star_reveal(2)
 	card.custom_minimum_size.x = width
 	card.size = card.get_combined_minimum_size()
 	var top := TOP_MARGIN + UIThemeHelper.get_safe_area_top(card) + _battle_header_height()
@@ -94,7 +113,8 @@ func _show_next() -> void:
 	if not GameManager.settings["reduced_motion"]:
 		t.tween_property(card, "position:y", -220.0, SLIDE_SECONDS).set_ease(Tween.EASE_IN)
 	t.tween_callback(func():
-		card.queue_free()
+		if is_instance_valid(card):
+			card.queue_free()
 		_show_next()
 	)
 

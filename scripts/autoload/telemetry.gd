@@ -53,6 +53,7 @@ func _is_test_runtime() -> bool:
 	return OS.has_feature("web") \
 		or DisplayServer.get_name() == "headless" \
 		or OS.has_feature("headless") \
+		or OS.has_feature("editor") \
 		or Engine.is_editor_hint() \
 		or "\n".join(OS.get_cmdline_args()).replace("\\", "/").contains("scenes/tests/") \
 		or OS.get_cmdline_user_args().has("--no-telemetry")
@@ -124,9 +125,11 @@ static func _is_software_renderer() -> bool:
 ## Descarta diagnósticos del motor que no son fallos del juego. Los crashes
 ## fatales (incluido SIGSEGV) siempre pasan.
 func _before_send(event: Object) -> Object:
-	if event.is_crash():
+	if event == null:
+		return null
+	if event.has_method("is_crash") and event.call("is_crash"):
 		return event
-	var message := str(event.message)
+	var message := str(event.get("message")) if "message" in event else ""
 	if message.contains("Mouse is not supported by this display server"):
 		return null
 	if _software_renderer and message.contains("GL_MAX_FRAGMENT_UNIFORM_VECTORS"):
@@ -143,7 +146,8 @@ func _sentry() -> Object:
 func _on_settings_changed() -> void:
 	if not _analytics_allowed():
 		if _analytics_ready:
-			Aptabase.disable()
+			if is_instance_valid(Aptabase):
+				Aptabase.disable()
 			_analytics_ready = false
 		_session_active = false
 		_attempts.clear()
@@ -184,7 +188,8 @@ func _start_session() -> void:
 		"language": GameManager.language,
 	})
 	# Send the first session event now instead of waiting for a mobile idle timer.
-	Aptabase.flush()
+	if is_instance_valid(Aptabase) and Aptabase.is_inside_tree():
+		Aptabase.flush()
 
 func _end_session(reason: String) -> void:
 	if not _session_active:
@@ -199,7 +204,7 @@ func _end_session(reason: String) -> void:
 		"levels_finished": _session_levels_finished,
 		"tabs": _session_tabs,
 	})
-	if _analytics_ready:
+	if _analytics_ready and is_instance_valid(Aptabase) and Aptabase.is_inside_tree():
 		Aptabase.flush()
 
 func _notification(what: int) -> void:
@@ -210,7 +215,7 @@ func _notification(what: int) -> void:
 			_end_session("background")
 		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED:
 			_start_session()
-		NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_PREDELETE:
+		NOTIFICATION_WM_CLOSE_REQUEST:
 			_end_session("quit")
 
 func _exit_tree() -> void:
@@ -291,6 +296,10 @@ func _on_battle_finished(result: Dictionary) -> void:
 		_track("level_end", props)
 		_session_levels_finished += 1
 	_breadcrumb("level_end", props)
+	var sdk := _sentry()
+	if _crash_ready and sdk != null and sdk.has_method("set_tag"):
+		sdk.call("set_tag", "level", "")
+		sdk.call("set_tag", "mode", "")
 	_battle = {}
 
 func _previous_stars(level_id: String, mode: String) -> int:
@@ -375,7 +384,7 @@ func _on_achievement_unlocked(achievement_id: String) -> void:
 # =========================================================================
 
 func _track(event_name: String, props: Dictionary = {}) -> void:
-	if not _analytics_ready or not _analytics_allowed():
+	if not _analytics_ready or not _analytics_allowed() or not is_instance_valid(Aptabase):
 		return
 	var clean := _clean_props(props)
 	if _is_size_candidate():

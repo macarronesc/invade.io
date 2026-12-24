@@ -107,6 +107,8 @@ func _ready() -> void:
 	EventBus.base_captured.connect(_on_origin_captured)
 
 func _on_origin_captured(base: Node, _previous: int, new_faction: int) -> void:
+	if not is_active or is_queued_for_deletion():
+		return
 	if base == origin_base and not is_retreating and new_faction != faction:
 		_drop_pending()
 		if count <= 0:
@@ -213,6 +215,8 @@ func _drop_pending() -> void:
 		packets[i] = 0
 
 func _finish() -> void:
+	if not is_active:
+		return
 	is_active = false
 	count = 0
 	EventBus.troop_arrived.emit(self)
@@ -238,7 +242,10 @@ func abort_mission() -> void:
 	_set_path(start_pos + move_dir * path_length, dest.global_position, dest.radius)
 	packets.reverse()
 	head_dist = (old_tail_world - start_pos).dot(move_dir)
+	last_advance = 0.0
 	_front = 0
+	var f := front_index()
+	global_position = start_pos + move_dir * maxf(0.0, packet_dist(f)) if f >= 0 else start_pos
 	queue_redraw()
 
 	if count <= 0:

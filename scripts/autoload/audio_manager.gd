@@ -61,7 +61,9 @@ func _ready() -> void:
 	_player.volume_db = -2.0
 	add_child(_player)
 	apply_volumes()
-	# Restaurar una copia puede cambiar el silencio: la música en curso debe seguirlo.
+	EventBus.audio_settings_changed.connect(apply_volumes)
+	# Restaurar una copia puede cambiar volumen o silencio: el audio debe seguirlo sin acoplar GameManager.
+	EventBus.save_replaced.connect(apply_volumes)
 	EventBus.save_replaced.connect(_refresh_music)
 	if DisplayServer.get_name() != "headless":
 		_player.play()
@@ -91,10 +93,15 @@ func apply_volumes() -> void:
 	if music_bus >= 0:
 		AudioServer.set_bus_volume_db(music_bus, linear_to_db(float(GameManager.settings["music_volume"])))
 
+func wait_for_music_tasks() -> void:
+	var tasks := _music_tasks.values()
+	_music_tasks.clear()
+	for task in tasks:
+		WorkerThreadPool.wait_for_task_completion(task)
+
 func _exit_tree() -> void:
 	# Las síntesis pendientes referencian este nodo: esperarlas antes de liberarlo al salir
-	for task in _music_tasks.values():
-		WorkerThreadPool.wait_for_task_completion(task)
+	wait_for_music_tasks()
 
 func set_muted(muted: bool) -> void:
 	GameManager.sound_muted = muted
@@ -147,6 +154,7 @@ func _fade_music_to(stream: AudioStream) -> void:
 	_music_tween.tween_callback(func():
 		_music_player.stop()
 		if stream:
+			_music_player.volume_db = MUSIC_SILENT_DB
 			_music_player.stream = stream
 			_music_player.play()
 			_music_player.stream_paused = not GameManager.application_active
@@ -155,7 +163,7 @@ func _fade_music_to(stream: AudioStream) -> void:
 		_music_tween.tween_property(_music_player, "volume_db", MUSIC_VOLUME_DB, MUSIC_FADE)
 
 func _request_music(track: String) -> void:
-	if _music_cache.has(track) or _music_tasks.has(track):
+	if not MusicSynth.TRACKS.has(track) or _music_cache.has(track) or _music_tasks.has(track):
 		return
 	_music_tasks[track] = WorkerThreadPool.add_task(_render_music.bind(track), false, "music_%s" % track)
 
@@ -165,8 +173,11 @@ func _render_music(track: String) -> void:
 	_on_music_rendered.call_deferred(track, wav)
 
 func _on_music_rendered(track: String, wav: AudioStreamWAV) -> void:
-	WorkerThreadPool.wait_for_task_completion(_music_tasks[track])
-	_music_tasks.erase(track)
+	if _music_tasks.has(track):
+		var task_id: int = _music_tasks[track]
+		_music_tasks.erase(track)
+		if WorkerThreadPool.is_task_completed(task_id):
+			WorkerThreadPool.wait_for_task_completion(task_id)
 	_music_cache[track] = wav
 	if track == current_track:
 		_refresh_music()
@@ -277,42 +288,63 @@ static func _render_tone(freq: float, duration: float, volume: float, slide_to_f
 
 static func _render_note(out: PackedFloat32Array, freq: float, duration: float, volume: float, release_frac: float, decay: float, harmonics: PackedFloat32Array) -> void:
 	var frames := int(MIX_RATE * duration)
+	if frames <= 0:
+		return
+	var base_idx := out.size()
+	out.resize(base_idx + frames)
 	var phase := 0.0
 	var phase_inc := (TAU * freq) / MIX_RATE
+	var inv_frames := 1.0 / float(frames)
+	var inv_attack := 1.0 / maxf(1.0, frames * 0.08)
+	var inv_release := 1.0 / maxf(1.0, frames * release_frac)
 	for i in frames:
-		var t := float(i) / float(frames)
-		var attack := minf(1.0, float(i) / maxf(1.0, frames * 0.08))
-		var release := minf(1.0, float(frames - 1 - i) / maxf(1.0, frames * release_frac))
+		var t := float(i) * inv_frames
+		var attack := minf(1.0, float(i) * inv_attack)
+		var release := minf(1.0, float(frames - 1 - i) * inv_release)
 		var s := 0.0
 		for h in harmonics.size():
 			s += sin(phase * (h + 1)) * harmonics[h]
-		out.append(s * volume * attack * release * (1.0 - t * decay))
+		out[base_idx + i] = s * volume * attack * release * (1.0 - t * decay)
 		phase = fmod(phase + phase_inc, TAU)
 
 static func _render_arpeggio(notes: Array, note_duration: float, volume: float) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
+	var harmonics := PackedFloat32Array([0.8, 0.2])
 	for freq in notes:
-		_render_note(out, freq, note_duration, volume, 0.15, 0.4, PackedFloat32Array([0.8, 0.2]))
+		_render_note(out, freq, note_duration, volume, 0.15, 0.4, harmonics)
 	return out
 
 static func _render_fanfare(flourish_notes: Array, chord_notes: Array, flourish_dur: float, chord_dur: float, volume: float) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
+	var harmonics := PackedFloat32Array([0.65, 0.22, 0.13])
 	# 1. Flourish ascendente rápido con armónicos ricos
 	for freq in flourish_notes:
-		_render_note(out, freq, flourish_dur, volume, 0.12, 0.35, PackedFloat32Array([0.65, 0.22, 0.13]))
+		_render_note(out, freq, flourish_dur, volume, 0.12, 0.35, harmonics)
 	# 2. Acorde triunfal sostenido polifónico
 	var frames := int(MIX_RATE * chord_dur)
+	if frames <= 0:
+		return out
+	var base_idx := out.size()
+	out.resize(base_idx + frames)
 	var voices := chord_notes.size()
+	var inv_voices := 1.0 / maxf(1.0, float(voices))
+	var inv_frames := 1.0 / float(frames)
+	var inv_attack := 1.0 / maxf(1.0, frames * 0.06)
+	var inv_release := 1.0 / maxf(1.0, frames * 0.20)
 	var phases := PackedFloat32Array()
+	var phase_incs := PackedFloat32Array()
 	phases.resize(voices)
+	phase_incs.resize(voices)
+	for v in voices:
+		phase_incs[v] = (TAU * float(chord_notes[v])) / MIX_RATE
 	for i in frames:
-		var t := float(i) / float(frames)
-		var attack := minf(1.0, float(i) / maxf(1.0, frames * 0.06))
-		var release := minf(1.0, float(frames - 1 - i) / maxf(1.0, frames * 0.20))
+		var t := float(i) * inv_frames
+		var attack := minf(1.0, float(i) * inv_attack)
+		var release := minf(1.0, float(frames - 1 - i) * inv_release)
 		var combined := 0.0
 		for v in voices:
 			var ph := phases[v]
 			combined += sin(ph) * 0.55 + sin(ph * 2.0) * 0.25 + sin(ph * 3.0) * 0.15 + sin(ph * 4.0) * 0.05
-			phases[v] = fmod(ph + (TAU * float(chord_notes[v])) / MIX_RATE, TAU)
-		out.append((combined / maxf(1.0, voices)) * volume * attack * release * (1.0 - t * t * 0.6))
+			phases[v] = fmod(ph + phase_incs[v], TAU)
+		out[base_idx + i] = (combined * inv_voices) * volume * attack * release * (1.0 - t * t * 0.6)
 	return out
