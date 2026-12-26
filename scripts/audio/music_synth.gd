@@ -159,23 +159,98 @@ static func _add_tone(buf: PackedFloat32Array, start: float, duration: float, fr
 		attack: float, release: float, decay: float, harmonic: float) -> void:
 	var n := buf.size()
 	var frames := int(duration * MIX_RATE)
+	if n <= 0 or frames <= 0:
+		return
 	var idx := int(start * MIX_RATE) % n
 	var inc := TAU * freq / MIX_RATE
-	var inv_attack := 1.0 / maxf(1.0, attack * MIX_RATE)
-	var inv_release := 1.0 / maxf(1.0, release * MIX_RATE)
-	var decay_env := 1.0
-	var decay_step := exp(-decay / MIX_RATE) if decay > 0.0 else 1.0
-	var phase := 0.0
+	# Rotation oscillator eliminates per-sample sin()/cos(); float64 drift stays far below 16-bit PCM precision.
+	var ds := sin(inc)
+	var dc := cos(inc)
+	var s := 0.0
+	var c := 1.0
+	var h2 := 2.0 * harmonic
+	var attack_frames := maxf(1.0, attack * MIX_RATE)
+	var release_frames := maxf(1.0, release * MIX_RATE)
+	var inv_attack := 1.0 / attack_frames
+	var inv_release := 1.0 / release_frames
+	var attack_end := mini(frames, int(ceil(attack_frames)))
+	var release_start := maxi(0, frames - int(floor(release_frames)))
 	var has_decay := decay > 0.0
+	var decay_step := exp(-decay / MIX_RATE) if has_decay else 1.0
+	var amp := volume
+	if attack_end <= release_start and not has_decay:
+		var a_step := volume * inv_attack
+		var r_step := volume * inv_release
+		var env := 0.0
+		for i in attack_end:
+			buf[idx] += s * (1.0 + h2 * c) * env
+			env += a_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		for i in range(attack_end, release_start):
+			buf[idx] += s * (1.0 + h2 * c) * volume
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		env = (frames - release_start) * r_step
+		for i in range(release_start, frames):
+			buf[idx] += s * (1.0 + h2 * c) * env
+			env -= r_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		return
+	if attack_end <= release_start:
+		var env := 0.0
+		for i in attack_end:
+			buf[idx] += s * (1.0 + h2 * c) * amp * env
+			amp *= decay_step
+			env += inv_attack
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		for i in range(attack_end, release_start):
+			buf[idx] += s * (1.0 + h2 * c) * amp
+			amp *= decay_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		env = (frames - release_start) * inv_release
+		for i in range(release_start, frames):
+			buf[idx] += s * (1.0 + h2 * c) * amp * env
+			amp *= decay_step
+			env -= inv_release
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		return
 	for i in frames:
 		var env := minf(1.0, i * inv_attack) * minf(1.0, (frames - i) * inv_release)
+		buf[idx] += s * (1.0 + h2 * c) * amp * env
 		if has_decay:
-			env *= decay_env
-			decay_env *= decay_step
-		var s := sin(phase)
-		var s2 := 2.0 * s * cos(phase)
-		buf[idx] += (s + s2 * harmonic) * volume * env
-		phase += inc
+			amp *= decay_step
+		var next_s := s * dc + c * ds
+		c = c * dc - s * ds
+		s = next_s
 		idx += 1
 		if idx >= n:
 			idx = 0
