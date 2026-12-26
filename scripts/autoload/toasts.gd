@@ -112,9 +112,11 @@ func _show_next() -> void:
 	t.tween_interval(SHOW_SECONDS)
 	if not GameManager.settings["reduced_motion"]:
 		t.tween_property(card, "position:y", -220.0, SLIDE_SECONDS).set_ease(Tween.EASE_IN)
+	var card_ref: WeakRef = weakref(card)
 	t.tween_callback(func():
-		if is_instance_valid(card):
-			card.queue_free()
+		var card_node = card_ref.get_ref()
+		if is_instance_valid(card_node):
+			card_node.queue_free()
 		_show_next()
 	)
 
