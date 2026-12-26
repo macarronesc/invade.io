@@ -3914,6 +3914,46 @@ func test_procedural_music() -> void:
 	var ms = Time.get_ticks_msec() - t0
 	assert_true(ms < 8000, "La pista de batalla se sintetiza en %d ms (en segundo plano)" % ms)
 
+	# 2b. Precisión numérica del oscilador de rotación en las tres rutas de envolvente (incluyendo cruce de bucle)
+	for case in [
+		{"name": "sostenida con vuelta", "start": 0.9, "dur": 0.4, "freq": 440.0, "vol": 0.2, "a": 0.05, "r": 0.08, "d": 0.0, "h": 0.3},
+		{"name": "con caída exponencial", "start": 0.1, "dur": 0.5, "freq": 110.0, "vol": 0.16, "a": 0.01, "r": 0.15, "d": 3.5, "h": 0.35},
+		{"name": "envolvente solapada", "start": 0.2, "dur": 0.08, "freq": 660.0, "vol": 0.1, "a": 0.06, "r": 0.06, "d": 7.0, "h": 0.1},
+	]:
+		var start := float(case["start"])
+		var dur := float(case["dur"])
+		var freq := float(case["freq"])
+		var vol := float(case["vol"])
+		var attack := float(case["a"])
+		var release := float(case["r"])
+		var decay := float(case["d"])
+		var harmonic := float(case["h"])
+		var actual := PackedFloat32Array()
+		actual.resize(MusicSynth.MIX_RATE)
+		MusicSynth._add_tone(actual, start, dur, freq, vol, attack, release, decay, harmonic)
+		var expected := PackedFloat32Array()
+		expected.resize(MusicSynth.MIX_RATE)
+		var frames := int(dur * MusicSynth.MIX_RATE)
+		var idx := int(start * MusicSynth.MIX_RATE) % expected.size()
+		var inc := TAU * freq / MusicSynth.MIX_RATE
+		var inv_a := 1.0 / maxf(1.0, attack * MusicSynth.MIX_RATE)
+		var inv_r := 1.0 / maxf(1.0, release * MusicSynth.MIX_RATE)
+		var decay_env := 1.0
+		var decay_step := exp(-decay / MusicSynth.MIX_RATE) if decay > 0.0 else 1.0
+		for i in frames:
+			var env := minf(1.0, i * inv_a) * minf(1.0, (frames - i) * inv_r)
+			if decay > 0.0:
+				env *= decay_env
+				decay_env *= decay_step
+			var phase := i * inc
+			var s := sin(phase)
+			expected[idx] += (s + 2.0 * s * cos(phase) * harmonic) * vol * env
+			idx = (idx + 1) % expected.size()
+		var max_err := 0.0
+		for i in actual.size():
+			max_err = maxf(max_err, absf(actual[i] - expected[i]))
+		assert_true(max_err < 1e-5, "El oscilador de _add_tone coincide con sin/cos (%s, error=%.7f)" % [case["name"], max_err])
+
 	# 3. Control desde AudioManager (sin dispositivo de audio en modo headless)
 	AudioManager.play_music("battle")
 	assert_equals(AudioManager.current_track, "battle", "play_music recuerda la pista pedida")
