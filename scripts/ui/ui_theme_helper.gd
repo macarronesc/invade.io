@@ -784,9 +784,12 @@ static func create_modal_card(title: String, body: String, button_text: String, 
 		if root.is_inside_tree():
 			root.get_tree().process_frame.connect(fit_body, CONNECT_ONE_SHOT)
 	, CONNECT_ONE_SHOT)
-	root.tree_exited.connect(func():
-		if is_instance_valid(previous_focus) and previous_focus.is_inside_tree():
-			previous_focus.grab_focus.call_deferred(), CONNECT_ONE_SHOT)
+	if is_instance_valid(previous_focus):
+		var previous_focus_ref: WeakRef = weakref(previous_focus)
+		root.tree_exited.connect(func():
+			var focus_target = previous_focus_ref.get_ref()
+			if focus_target is Control and focus_target.is_inside_tree():
+				focus_target.grab_focus.call_deferred(), CONNECT_ONE_SHOT)
 	return root
 
 ## Tarjeta modal de texto (pausa el árbol sólo si la escena la pausa); se cierra sola al aceptar

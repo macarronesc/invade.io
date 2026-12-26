@@ -72,6 +72,19 @@ class PickerHarness extends "res://scripts/ui/settings_panel.gd":
 	func _show_result(error: Error) -> void:
 		results.append(error)
 
+class ErrorSpy extends Logger:
+	var _mutex := Mutex.new()
+	var errors: Array[String] = []
+	func _log_error(_function: String, _file: String, _line: int, code: String, rationale: String, _editor_notify: bool, _error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		_mutex.lock()
+		errors.append(code if rationale.is_empty() else "%s: %s" % [code, rationale])
+		_mutex.unlock()
+	func snapshot() -> Array[String]:
+		_mutex.lock()
+		var copy := errors.duplicate()
+		_mutex.unlock()
+		return copy
+
 ## TestRunner: Suite de pruebas de validación automatizada de mecánicas State.io
 
 var total_tests: int = 0
@@ -161,6 +174,7 @@ func _ready() -> void:
 		test_language_system()
 		await test_locale_ui_fit()
 		test_phase0_regressions()
+		await test_modal_focus_freed_capture()
 	else:
 		await run_all_tests()
 	await test_aptabase_http_delivery()
@@ -392,6 +406,7 @@ func run_all_tests() -> void:
 	test_phase1_regressions()
 	test_phase2_regressions()
 	test_phase3_regressions()
+	await test_modal_focus_freed_capture()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6525,6 +6540,43 @@ func test_phase3_regressions() -> void:
 	assert_equals(AchievementDatabase.get_by_id("first_victory").get("reward", 0), 50, "AchievementDatabase.get_by_id devuelve logro válido")
 	assert_true(AchievementDatabase.get_by_id("nonexistent_achievement_id").is_empty(), "AchievementDatabase.get_by_id devuelve vacío si no existe")
 
+func test_modal_focus_freed_capture() -> void:
+	print("\n-> Test: Cierre de modal con foco previo liberado o activo (GODOT-8)")
+	var spy := ErrorSpy.new()
+	OS.add_logger(spy)
 
+	# 1. Foco previo liberado antes de cerrar la tarjeta modal no debe emitir errores de lambda liberada
+	var doomed_focus := Button.new()
+	add_child(doomed_focus)
+	doomed_focus.grab_focus()
+	var card := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card)
+	await get_tree().process_frame
+	doomed_focus.free()
+	card.free()
+	await get_tree().process_frame
 
+	# 2. Foco previo vivo sigue recuperándose al cerrar el modal
+	var live_focus := Button.new()
+	add_child(live_focus)
+	live_focus.grab_focus()
+	var card_live := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card_live)
+	await get_tree().process_frame
+	card_live.free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_equals(get_viewport().gui_get_focus_owner(), live_focus,
+		"Al cerrar la tarjeta modal el foco vuelve al control previo si sigue vivo")
+	live_focus.free()
 
+	# 3. Sin foco previo, abrir y cerrar el modal no emite errores
+	var card_no_focus := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card_no_focus)
+	await get_tree().process_frame
+	card_no_focus.free()
+	await get_tree().process_frame
+
+	OS.remove_logger(spy)
+	var errors := spy.snapshot()
+	assert_true(errors.is_empty(), "Cerrar un modal cuyo foco previo fue liberado no genera errores de motor: %s" % str(errors))
