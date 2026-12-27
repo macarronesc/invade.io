@@ -407,6 +407,7 @@ func run_all_tests() -> void:
 	test_phase2_regressions()
 	test_phase3_regressions()
 	await test_modal_focus_freed_capture()
+	test_combat_resolver_fast_paths()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -6580,3 +6581,104 @@ func test_modal_focus_freed_capture() -> void:
 	OS.remove_logger(spy)
 	var errors := spy.snapshot()
 	assert_true(errors.is_empty(), "Cerrar un modal cuyo foco previo fue liberado no genera errores de motor: %s" % str(errors))
+
+func test_combat_resolver_fast_paths() -> void:
+	print("\n-> Test: Rutas rápidas de CombatResolver y limpieza inversa de tropas")
+	var battle = load("res://scripts/battle/battle_controller.gd").new()
+	var flashes: Array[Dictionary] = []
+
+	# 1. Listas vacías, unitarias o solo neutrales no hacen nada ni retienen referencias
+	var a := _make_base(Vector2(100, 500))
+	var b := _make_base(Vector2(900, 500))
+	var c := _make_base(Vector2(1100, 500))
+	var d := _make_base(Vector2(906, 500))
+	var neutral := _make_stream(a, b, 5, GameManager.Faction.NEUTRAL)
+	CombatResolver.resolve_all([], flashes)
+	CombatResolver.resolve_all([neutral], flashes)
+	CombatResolver.resolve_all([neutral, neutral], flashes)
+	assert_equals(flashes.size(), 0, "resolve_all ignora listas vacías, unitarias y neutrales")
+
+	# 2. Choque frontal: rechazo temprano fuera de rango y choque exacto dentro de HEAD_ON_RANGE
+	var h1 := _make_stream(a, b, 10, GameManager.Faction.PLAYER)
+	var h2 := _make_stream(b, a, 6, GameManager.Faction.ENEMY_1)
+	h1.head_dist = 0.0
+	h2.head_dist = 0.0
+	CombatResolver.resolve_all([h1, h2], flashes)
+	assert_equals(h1.count, 10, "resolve_head_on rechaza tropas todavía separadas")
+	assert_equals(h2.count, 6, "resolve_head_on no daña tropas fuera de rango")
+	battle.active_troops.clear()
+	battle.active_troops.append_array([h1, h2])
+	for _i in 60:
+		_simulate(battle, [h1, h2], 1, 0.05)
+		if not is_instance_valid(h2):
+			break
+	assert_true(is_instance_valid(h1), "resolve_head_on mantiene viva la hilera ganadora antes de llegar")
+	assert_equals(h1.count, 4, "resolve_head_on conserva la diferencia exacta al chocar")
+	assert_true(not is_instance_valid(h2), "resolve_head_on aniquila la hilera menor")
+
+	# 3. Colineales anti-paralelas en distintas bases con AABBs ligeramente separados
+	var col1 := _make_stream(a, b, 5, GameManager.Faction.PLAYER)
+	var col2 := _make_stream(c, d, 5, GameManager.Faction.ENEMY_1)
+	col1.head_dist = col1.path_length
+	col2.head_dist = col2.path_length
+	col1.last_advance = 2.0
+	col2.last_advance = 2.0
+	var gap_end := (col2.start_pos.x - col2.path_length) - (col1.start_pos.x + col1.path_length)
+	assert_true(gap_end > 0.0 and gap_end <= CombatResolver.HEAD_ON_RANGE,
+		"Precondición colineal: AABBs separados pero dentro de HEAD_ON_RANGE (gap=%.2f)" % gap_end)
+	CombatResolver.resolve_all([col1, col2], flashes)
+	assert_equals(col1.count, 0, "Respaldo colineal anti-paralelo sigue resolviendo choque (t1)")
+	assert_equals(col2.count, 0, "Respaldo colineal anti-paralelo sigue resolviendo choque (t2)")
+
+	# 4. Cruces con AABBs disjuntos y cruce sin paquetes cercanos (packets_near vacío)
+	var e := _make_base(Vector2(100, 100))
+	var f := _make_base(Vector2(300, 100))
+	var g := _make_base(Vector2(200, 0))
+	var h := _make_base(Vector2(200, 200))
+	var far1 := _make_stream(a, b, 8, GameManager.Faction.PLAYER)
+	var far2 := _make_stream(e, f, 8, GameManager.Faction.ENEMY_1)
+	var cross1 := _make_stream(e, f, 8, GameManager.Faction.PLAYER)
+	var cross2 := _make_stream(g, h, 8, GameManager.Faction.ENEMY_1)
+	cross1.head_dist = 0.0
+	cross2.head_dist = cross2.path_length * 0.5
+	assert_equals(cross1.packets_near(cross1.path_length * 0.5).size(), 0,
+		"packets_near devuelve arreglo vacío cuando no hay paquetes en el cruce")
+	flashes.clear()
+	CombatResolver.resolve_all([far1, far2], flashes)
+	CombatResolver.resolve_all([cross1, cross2], flashes)
+	assert_equals(flashes.size(), 0, "AABBs disjuntos y cruces vacíos no producen choques ni destellos")
+	assert_equals(cross1.count, 8, "Tropa fuera del punto de cruce permanece intacta")
+	assert_equals(cross2.count, 8, "Segunda tropa sin cruce efectivo permanece intacta")
+
+	# 5. Varias tropas aniquiladas en el mismo tick se limpian sin active_troops.duplicate()
+	var dead1 := _make_stream(a, b, 4, GameManager.Faction.PLAYER)
+	var dead2 := _make_stream(b, a, 4, GameManager.Faction.ENEMY_1)
+	var dead3 := _make_stream(e, f, 5, GameManager.Faction.PLAYER)
+	var dead4 := _make_stream(f, e, 5, GameManager.Faction.ENEMY_1)
+	for t in [dead1, dead2, dead3, dead4]:
+		t.head_dist = t.path_length * 0.5
+	battle.active_troops.clear()
+	battle.active_troops.append_array([dead1, dead2, dead3, dead4])
+	battle._process_troop_collisions()
+	assert_equals(battle.active_troops.size(), 0,
+		"Limpieza inversa elimina todas las tropas con count <= 0 en el mismo tick")
+
+	# 6. Orden determinista entre tres facciones (b2 separada para que e2 no pierda paquetes por _drop_pending)
+	var b2 := _make_base(Vector2(900, 500), GameManager.Faction.ENEMY_2, 10)
+	var p := _make_stream(a, b, 10, GameManager.Faction.PLAYER)
+	var e1 := _make_stream(b, a, 4, GameManager.Faction.ENEMY_1)
+	var e2 := _make_stream(b2, a, 3, GameManager.Faction.ENEMY_2)
+	battle.active_troops.clear()
+	battle.active_troops.append_array([p, e1, e2])
+	for _i in 60:
+		_simulate(battle, [p, e1, e2], 1, 0.05)
+		if not is_instance_valid(e1) and not is_instance_valid(e2):
+			break
+	assert_true(is_instance_valid(p), "Orden determinista 3 facciones mantiene viva la hilera ganadora")
+	assert_equals(p.count, 3, "Orden determinista 3 facciones conserva 10 - 4 - 3 = 3")
+	assert_true(not is_instance_valid(e1), "Primera facción enemiga queda aniquilada")
+	assert_true(not is_instance_valid(e2), "Segunda facción enemiga queda aniquilada")
+
+	for n in [neutral, h1, h2, col1, col2, far1, far2, cross1, cross2, dead1, dead2, dead3, dead4, p, e1, e2, a, b, b2, c, d, e, f, g, h, battle]:
+		if is_instance_valid(n):
+			n.free()

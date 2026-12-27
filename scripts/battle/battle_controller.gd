@@ -483,7 +483,8 @@ func _check_decisive_assault() -> void:
 ## si se añaden mapas con cientos de órdenes simultáneas.
 func _process_troop_collisions() -> void:
 	CombatResolver.resolve_all(active_troops, clash_flashes)
-	for t in active_troops.duplicate():
+	for i in range(active_troops.size() - 1, -1, -1):
+		var t = active_troops[i]
 		if is_instance_valid(t) and t.count <= 0 and not t.packets.is_empty():
 			_destroy_troop(t)
 
