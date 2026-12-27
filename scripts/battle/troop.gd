@@ -148,10 +148,12 @@ func front_index() -> int:
 ## Paquetes vivos que ocupan el punto `u` de la trayectoria o lo han cruzado durante el último
 ## paso de simulación, de delante hacia atrás. Así el combate en cruces no depende de los fps.
 func packets_near(u: float) -> PackedInt32Array:
-	var result := PackedInt32Array()
 	var n := packets.size()
 	var first := maxi(0, ceili((head_dist - (u + PACKET_RADIUS + last_advance)) / PACKET_SPACING))
 	var last := mini(n - 1, floori((head_dist - (u - PACKET_RADIUS)) / PACKET_SPACING))
+	if first > last:
+		return PackedInt32Array()
+	var result := PackedInt32Array()
 	for i in range(first, last + 1):
 		var d := packet_dist(i)
 		if packets[i] > 0 and d >= 0.0 and d - last_advance < arrival_dist:
