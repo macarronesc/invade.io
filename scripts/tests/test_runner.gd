@@ -3970,6 +3970,35 @@ func test_procedural_music() -> void:
 			max_err = maxf(max_err, absf(actual[i] - expected[i]))
 		assert_true(max_err < 1e-5, "El oscilador de _add_tone coincide con sin/cos (%s, error=%.7f)" % [case["name"], max_err])
 
+	# 2c. Acorde fusionado del colchón: 3 y 4 voces, cruce de bucle y respaldo por solape/tamaño
+	for pad_case in [
+		{"name": "tríada con vuelta", "start": 0.85, "dur": 0.4, "freqs": [220.0, 261.63, 329.63], "a": 0.05, "r": 0.08},
+		{"name": "cuatríada con vuelta", "start": 0.82, "dur": 0.45, "freqs": [261.63, 329.63, 392.0, 493.88], "a": 0.06, "r": 0.09},
+		{"name": "respaldo 2 voces", "start": 0.1, "dur": 0.3, "freqs": [220.0, 330.0], "a": 0.04, "r": 0.05},
+		{"name": "respaldo envolvente solapada", "start": 0.2, "dur": 0.08, "freqs": [220.0, 261.63, 329.63], "a": 0.06, "r": 0.06},
+	]:
+		var pad_freqs: Array[float] = []
+		for f in pad_case["freqs"]:
+			pad_freqs.append(float(f))
+		var fused := PackedFloat32Array()
+		fused.resize(MusicSynth.MIX_RATE)
+		MusicSynth._add_chord_pad(fused, float(pad_case["start"]), float(pad_case["dur"]), pad_freqs, 0.055, float(pad_case["a"]), float(pad_case["r"]), 0.3)
+		var separate := PackedFloat32Array()
+		separate.resize(MusicSynth.MIX_RATE)
+		for f in pad_freqs:
+			MusicSynth._add_tone(separate, float(pad_case["start"]), float(pad_case["dur"]), f, 0.055, float(pad_case["a"]), float(pad_case["r"]), 0.0, 0.3)
+		var pad_err := 0.0
+		for i in fused.size():
+			pad_err = maxf(pad_err, absf(fused[i] - separate[i]))
+		assert_true(pad_err < 1e-6, "El colchón fusionado coincide con _add_tone por voz (%s, error=%.8f)" % [pad_case["name"], pad_err])
+
+	# 2d. Mezcla circular de búfer de nota (usada por bajo y arpegio cacheados)
+	var mix_src := PackedFloat32Array([0.25, -0.5, 0.5, 0.75, -0.125])
+	var mix_dst := PackedFloat32Array([1.0, 0.0, 0.0, 0.5])
+	var mix_start := 3.5 / MusicSynth.MIX_RATE
+	MusicSynth._mix_buf(mix_dst, mix_src, mix_start)
+	assert_equals(mix_dst, PackedFloat32Array([0.5, 0.5, 0.75, 0.625]), "_mix_buf mezcla circularmente sin perder muestras al cruzar el final")
+
 	# 3. Control desde AudioManager (sin dispositivo de audio en modo headless)
 	AudioManager.play_music("battle")
 	assert_equals(AudioManager.current_track, "battle", "play_music recuerda la pista pedida")
