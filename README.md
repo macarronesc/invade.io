@@ -4,7 +4,7 @@
 real-world maps. No ads. No in-app purchases. Built with Godot 4.**
 
 [**▶ Play in your browser**](https://macarronesc.github.io/invade.io/play/game/)
-· [**v1.0.0 on Google Play**](https://play.google.com/store/apps/details?id=macarronesc.invadeio)
+· [**v1.1.0 on Google Play**](https://play.google.com/store/apps/details?id=macarronesc.invadeio)
 · [**Make your own version**](docs/FORKING.md)
 
 [![License: Apache-2.0](https://img.shields.io/github/license/macarronesc/invade.io)](LICENSE)

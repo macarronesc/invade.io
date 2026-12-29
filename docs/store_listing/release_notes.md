@@ -11,7 +11,7 @@ document. Localized payloads below are preserved in their intended languages.
 recorded here, and early announcement templates contain placeholders and claims
 that must not be copied as current behavior. Confirm the shipped binary and
 current [privacy/publication gate](../PLAY_STORE_UPDATE.md#7-mandatory-privacy-audience-and-release-gate).
-The [1.0.0 candidate notes](#candidate-invadeio-100--ascension-secrets-and-19-languages)
+The [1.1.0 candidate notes](#candidate-invadeio-110--faster-maps-audio-and-battles-smarter-ai-and-stability-fixes)
 are not suitable for a listing-only refresh without that application build.
 
 ## Version fields
@@ -720,6 +720,158 @@ Proposed payloads below apply **only to a shipped 1.0.0 binary**; translations a
 
 Listing assets and update procedure: [PLAY_STORE_UPDATE.md](../PLAY_STORE_UPDATE.md).
 
+## Candidate: invade.io 1.1.0 — faster maps, audio and battles, smarter AI and stability fixes
+
+`versionCode` 10 · **owner must confirm code availability and publication status in Play Console**.
+
+- **Faster battles and rendering:** batched map strokes cut draw calls by 81%–96% across map views and improve frame times by 14%–28%; Voronoi map generation is ~25% faster, and `CombatResolver` hot-path optimizations cut battle-tick combat cost by ~40%–47% with zero per-tick allocations.
+- **Faster procedural music:** a rotation oscillator, fused chord-pad loops and per-render note caching cut `MusicSynth` synthesis time substantially without changing existing audio caches.
+- **Smarter enemy AI:** extracted `AIPersonality` and fixed six tactical bugs (farthest-source joint projection, Opportunist fortress hold, joint overkill skip, siege-defense reinforcement, 3-way rival-capture projection, and sea-lane rear-base forwarding).
+- **Smoother Army upgrades:** upgrade cards now update in place on purchase without rebuilding UI nodes or losing scroll/focus.
+- **Stability and bug fixes:** guarded freed lambda captures with `WeakRef` (Sentry `GODOT-8`), fixed double rival scaling in Ascension, hardened save storage (save-text cache, corruption quarantine, `.tmp` cleanup, bounded/allowlisted loading), fixed head-on troop collision edge cases, improved the iOS backup picker (`UIScene`, 2 MB import cap), hardened Aptabase flushing/retry handling, and guarded invalid IDs across modes and the city atlas.
+- **Architecture and tooling:** extracted `AIPersonality`, `CombatResolver`, `BattleOverlayRenderer`, and `SaveStorage`; direct `geo.json` loading and O(1) achievement lookup; hardened CI/export/verification scripts; README gameplay GIF, direct `/play/game/` links, share-preview metadata, and dependency updates are repository/website changes and are not part of the mobile app.
+- Existing saves and progress remain compatible (no save-format bump).
+
+Proposed payloads below apply **only to a shipped 1.1.0 binary**; translations other than English/Spanish are drafts and need native-speaker review:
+
+```text
+<es-ES>
+• Mapas y batallas más fluidos: dibujo por lotes (hasta un 96 % menos de llamadas), generación de mapas un 25 % más rápida y combate optimizado.
+• Música procedural mucho más rápida al iniciar y cambiar de pista.
+• IA enemiga más lista: mejor defensa ante asedios, refuerzos, fortalezas y rutas marítimas.
+• Mejoras de ejército sin perder el desplazamiento.
+• Correcciones en Ascensión, colisiones, guardado, selector de iOS y un error de foco (GODOT-8). Tus partidas siguen siendo compatibles.
+</es-ES>
+<en-US>
+• Faster maps and battles: batched drawing (up to 96% fewer draw calls), ~25% faster map generation, and optimized combat.
+• Much faster procedural music synthesis.
+• Smarter enemy AI: better siege defense, fortress holds, reinforcement, and sea-lane forwarding.
+• Army upgrades now update in place without losing scroll position.
+• Fixes for Ascension scaling, collisions, save safety, iOS backup picker, and a freed-focus error (GODOT-8). Existing saves remain compatible.
+</en-US>
+<pt-BR>
+• Mapas e batalhas mais fluidos: desenho em lotes (até 96% menos chamadas), geração de mapas ~25% mais rápida e combate otimizado.
+• Síntese de música procedural muito mais rápida.
+• IA inimiga mais inteligente: melhor defesa contra cercos, reforços, fortalezas e rotas marítimas.
+• Melhorias de exército sem perder a posição de rolagem.
+• Correções em Ascensão, colisões, salvamento, seletor do iOS e foco (GODOT-8). Seus saves continuam compatíveis.
+</pt-BR>
+<fr-FR>
+• Cartes et batailles plus fluides : dessin par lots (jusqu'à 96 % d'appels en moins), génération ~25 % plus rapide et combat optimisé.
+• Synthèse de musique procédurale nettement plus rapide.
+• IA ennemie plus maline : meilleure défense face aux sièges, renforts, forteresses et routes maritimes.
+• Améliorations d'armée mises à jour sans perdre le défilement.
+• Corrections sur l'Ascension, les collisions, la sauvegarde, iOS et le focus (GODOT-8). Vos sauvegardes restent compatibles.
+</fr-FR>
+<de-DE>
+• Schnellere Karten und Kämpfe: gebündeltes Zeichnen (bis zu 96 % weniger Draw-Calls), ~25 % schnellere Kartengenerierung und optimierter Kampf.
+• Deutlich schnellere prozedurale Musiksynthese.
+• Schlauere Gegner-KI: bessere Belagerungsverteidigung, Festungen, Verstärkung und Seewege.
+• Armee-Upgrades aktualisieren sich ohne Scroll-Verlust.
+• Korrekturen bei Aufstieg, Kollisionen, Speicherung, iOS-Backup und Fokus (GODOT-8). Spielstände bleiben kompatibel.
+</de-DE>
+<it-IT>
+• Mappe e battaglie più fluide: disegno in batch (fino al 96% di chiamate in meno), generazione ~25% più veloce e combattimento ottimizzato.
+• Sintesi musicale procedurale molto più rapida.
+• IA nemica più intelligente: migliore difesa dagli assedi, rinforzi, fortezze e rotte marittime.
+• Potenziamenti dell'esercito aggiornati senza perdere lo scorrimento.
+• Correzioni su Ascensione, collisioni, salvataggi, backup iOS e focus (GODOT-8). I salvataggi restano compatibili.
+</it-IT>
+<ru-RU>
+• Карты и бои быстрее: пакетная отрисовка (до 96% меньше вызовов), генерация карт быстрее на ~25% и оптимизированный бой.
+• Значительно ускорен синтез процедурной музыки.
+• Умнее ИИ: лучше защита от осады, удержание крепостей, подкрепления и морские маршруты.
+• Улучшения армии обновляются на месте без сброса прокрутки.
+• Исправления Вознесения, столкновений, сохранений, выбора файлов iOS и фокуса (GODOT-8). Сохранения совместимы.
+</ru-RU>
+<tr-TR>
+• Daha hızlı haritalar ve savaşlar: toplu çizim (%96'ya kadar daha az çizim çağrısı), ~%25 daha hızlı harita üretimi ve optimize edilmiş savaş.
+• Çok daha hızlı prosedürel müzik sentezi.
+• Daha akıllı düşman yapay zekası: daha iyi kuşatma savunması, kale tutma, takviye ve deniz yolları.
+• Ordu geliştirmeleri kaydırma konumunu kaybetmeden güncellenir.
+• Yükseliş, çarpışma, kayıt güvenliği, iOS yedek seçici ve odak (GODOT-8) düzeltmeleri. Kayıtlar uyumlu kalır.
+</tr-TR>
+<ar>
+• خرائط ومعارك أسرع: رسم مجمّع (انخفاض استدعاءات الرسم حتى 96%) وتوليد خرائط أسرع بنحو 25% وقتال محسّن.
+• تسريع كبير في توليد الموسيقى الإجرائية.
+• ذكاء اصطناعي أذكى: دفاع أفضل ضد الحصار وحماية الحصون والتعزيزات والمسارات البحرية.
+• تحديث ترقيات الجيش دون فقدان موضع التمرير.
+• إصلاحات في الارتقاء والتصادمات والحفظ ومنتقي النسخ في iOS وخطأ التركيز (GODOT-8). تظل عمليات الحفظ متوافقة.
+</ar>
+<hi-IN>
+• तेज़ मैप और लड़ाइयाँ: बैच ड्रॉइंग (96% तक कम ड्रॉ कॉल), ~25% तेज़ मैप जनरेशन और अनुकूलित युद्ध।
+• प्रोसीजरल संगीत सिंथेसिस अब कहीं तेज़।
+• स्मार्ट दुश्मन AI: बेहतर घेराबंदी रक्षा, किला रोक, सुदृढ़ीकरण और समुद्री मार्ग।
+• आर्मी अपग्रेड अब स्क्रॉल स्थिति खोए बिना अपडेट होते हैं।
+• आरोहण, टकराव, सेव सुरक्षा, iOS बैकअप पिकर और फ़ोकस त्रुटि (GODOT-8) के सुधार। मौजूदा सेव संगत रहते हैं।
+</hi-IN>
+<id>
+• Peta dan pertempuran lebih cepat: gambar batch (hingga 96% lebih sedikit draw call), pembuatan peta ~25% lebih cepat, dan tempur lebih optimal.
+• Sintesis musik prosedural jauh lebih cepat.
+• AI musuh lebih cerdas: pertahanan pengepungan, menahan benteng, bala bantuan, dan jalur laut lebih baik.
+• Peningkatan pasukan diperbarui tanpa kehilangan posisi gulir.
+• Perbaikan Asensi, tabrakan, keamanan simpanan, pemilih cadangan iOS, dan fokus (GODOT-8). Simpanan tetap kompatibel.
+</id>
+<vi>
+• Bản đồ và trận chiến nhanh hơn: vẽ theo lô (giảm tới 96% lệnh vẽ), tạo bản đồ nhanh hơn ~25% và tối ưu giao tranh.
+• Tổng hợp nhạc theo thủ tục nhanh hơn nhiều.
+• AI địch thông minh hơn: phòng thủ bao vây, giữ pháo đài, tiếp viện và tuyến biển tốt hơn.
+• Nâng cấp quân đội cập nhật tại chỗ không mất vị trí cuộn.
+• Sửa lỗi Thăng cấp, va chạm, an toàn lưu, chọn bản sao lưu iOS và tiêu điểm (GODOT-8). Bản lưu vẫn tương thích.
+</vi>
+<zh-CN>
+• 地图与战斗更快：批量绘制（绘制调用减少多达 96%），地图生成提速约 25%，战斗计算更高效。
+• 程序化音乐合成大幅提速。
+• 敌方 AI 更聪明：改善围城防御、堡垒防守、援军支援与航线调兵。
+• 军队升级卡片就地更新，不再丢失滚动位置。
+• 修复晋升缩放、部队碰撞、存档安全、iOS 备份选择器及焦点释放报错（GODOT-8）。现有存档保持兼容。
+</zh-CN>
+<ja-JP>
+• マップと戦闘が高速化：描画バッチ化（ドローコール最大96%削減）、マップ生成約25%高速化、戦闘処理を最適化。
+• プロシージャル音楽の合成を大幅に高速化。
+• 敵AIが賢く：包囲防衛、要塞維持、援軍、航路運用を改善。
+• 軍のアップグレードがスクロール位置を保ったまま更新。
+• アセンション、衝突、セーブ保護、iOSバックアップ選択、フォーカス解放エラー（GODOT-8）を修正。既存セーブ互換。
+</ja-JP>
+<ko-KR>
+• 지도와 전투 속도 향상: 일괄 그리기(드로우 콜 최대 96% 감소), 지도 생성 약 25% 단축, 전투 연산 최적화.
+• 절차적 음악 합성 속도 대폭 개선.
+• 더 똑똑해진 적 AI: 포위 방어, 요새 유지, 지원군, 해로 이동 개선.
+• 군대 업그레이드가 스크롤 위치를 유지하며 즉시 갱신됩니다.
+• 승천 배율, 충돌, 저장 안정성, iOS 백업 선택기, 포커스 오류(GODOT-8) 수정. 기존 저장과 호환됩니다.
+</ko-KR>
+<pl-PL>
+• Szybsze mapy i bitwy: rysowanie wsadowe (do 96% mniej wywołań), ~25% szybsze generowanie map i zoptymalizowana walka.
+• Znacznie szybsza synteza muzyki proceduralnej.
+• Sprytniejsze AI wroga: lepsza obrona przed oblężeniem, utrzymanie twierdz, posiłki i szlaki morskie.
+• Ulepszenia armii aktualizują się bez utraty pozycji przewijania.
+• Poprawki Awansu, kolizji, zapisów, wyboru kopii na iOS i fokusu (GODOT-8). Zapisy pozostają zgodne.
+</pl-PL>
+<uk>
+• Швидші мапи й бої: пакетне малювання (до 96% менше викликів), генерація мап на ~25% швидша й оптимізований бій.
+• Значно прискорено синтез процедурної музики.
+• Розумніший ШІ ворога: краща оборона від облоги, утримання фортець, підкріплення й морські маршрути.
+• Покращення армії оновлюються без втрати прокручування.
+• Виправлення Сходження, зіткнень, збережень, вибору файлів iOS і фокуса (GODOT-8). Збереження сумісні.
+</uk>
+<zh-TW>
+• 地圖與戰鬥更快：批次繪製（繪製呼叫減少高達 96%），地圖產生提速約 25%，戰鬥運算更高效。
+• 程序化音樂合成大幅提速。
+• 敵方 AI 更聰明：改善圍城防禦、堡壘防守、援軍支援與航線調兵。
+• 軍隊升級卡片就地更新，不再遺失捲動位置。
+• 修正晉升縮放、部隊碰撞、存檔安全、iOS 備份選擇器與焦點釋放錯誤（GODOT-8）。現有存檔保持相容。
+</zh-TW>
+<th>
+• แผนที่และการต่อสู้เร็วขึ้น: วาดแบบกลุ่ม (ลดคำสั่งวาดได้ถึง 96%) สร้างแผนที่เร็วขึ้น ~25% และปรับปรุงการคำนวณการรบ
+• สังเคราะห์เพลงประกอบเร็วขึ้นมาก
+• AI ศัตรูฉลาดขึ้น: ป้องกันการปิดล้อม รักษาป้อม เสริมกำลัง และใช้เส้นทางทะเลดีขึ้น
+• อัปเกรดกองทัพอัปเดตทันทีโดยไม่หลุดตำแหน่งเลื่อน
+• แก้ไขการเลื่อนขั้น การชนกัน การบันทึก ตัวเลือกไฟล์สำรอง iOS และข้อผิดพลาดโฟกัส (GODOT-8) เซฟเดิมยังใช้งานได้
+</th>
+```
+
+Listing assets and update procedure: [PLAY_STORE_UPDATE.md](../PLAY_STORE_UPDATE.md).
+
 ## Version reference
 
 Dates were not recorded in this document. Confirm distributed versions in Play
@@ -735,3 +887,4 @@ Console and exact commits in GitHub releases; these rows are not deployment logs
 | 0.4.0 | 7 | Verify before distribution | Faster battles/menus, launch animation, safer save timing, and smaller mobile builds |
 | 0.5.0 | 8 | Verify before distribution | Optional Ko-fi support button, instant menu refresh after restore/reset, light-background base shapes, large-text and reward fixes, and more stable maps |
 | 1.0.0 | 9 | Verify before distribution | Ascension tiers with four new upgrades and 23 more invasion regions, six secret achievements, four new languages (19), icon-based Settings, simpler pause menu with an optional Battle controls button, and privacy/daily-reward/Android fixes |
+| 1.1.0 | 10 | Verify before distribution | Batched map rendering, faster Voronoi map generation, faster CombatResolver and MusicSynth, six tactical AI fixes, in-place Army upgrades, architecture extraction, and stability/save/iOS/telemetry fixes (GODOT-8) |
