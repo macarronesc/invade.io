@@ -166,7 +166,7 @@ class PublishChecks(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
-    def capture(self, langs, version="1.0.0", payload=b"") -> dict:
+    def capture(self, langs, version="1.1.0", payload=b"") -> dict:
         manifest = {"version": version, "commit": "abc", "working_tree_dirty": False, "godot": "4.7.2",
                     "locales": {}, "tablets": {}}
         for lang in langs:

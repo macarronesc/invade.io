@@ -63,7 +63,7 @@ for published build artifacts. A GitHub release is not automatic store submissio
 | Accessibility | Configurable presentation and alternate battle controls; mobile screen-reader support is not established |
 
 The store material was fully recaptured for source version
-**1.0.0** (19 languages); earlier captures were prepared against **0.3.1** and carried into
+**1.0.0** (19 languages) and carries forward unchanged for **1.1.0**; earlier captures were prepared against **0.3.1** and carried into
 **0.3.2**. On October 30 the
 public policy described enabled telemetry defaults, while the Google Play listing
 still contained older descriptions and opt-in/no-collection wording. This source
