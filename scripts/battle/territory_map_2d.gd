@@ -62,9 +62,12 @@ func generate_map(bases: Array, bounds: Rect2 = Rect2(), geo: Dictionary = {}) -
 		map_bounds = bounds
 	land.assign(geo.get("land", []))
 	country_borders.assign(geo.get("borders", []))
-	_land_bounds.clear()
-	for poly in land:
-		_land_bounds.append(GeoDatabase.bounds_of(poly))
+	if not geo.has("land_bounds"):
+		var lb: Array[Rect2] = []
+		for poly in land:
+			lb.append(GeoDatabase.bounds_of(poly))
+		geo["land_bounds"] = lb
+	_land_bounds = geo["land_bounds"]
 	if not geo.has("fills"):
 		geo["fills"] = FilledPolygon.build_all(land)
 	_land_fills = geo["fills"]
@@ -138,8 +141,9 @@ func _rebuild_cell_strokes() -> void:
 	var all_outlines: Array = []
 	for cell in cells:
 		all_outlines.append_array(cell.outlines)
-	_cell_shadow_stroke = FilledPolygon.build_stroke_batch(all_outlines, border_width + 1.2)
-	_cell_border_stroke = FilledPolygon.build_stroke_batch(all_outlines, border_width)
+	var pair := FilledPolygon.build_stroke_batch_pair(all_outlines, border_width + 1.2, border_width)
+	_cell_shadow_stroke = pair[0] if pair.size() > 0 else null
+	_cell_border_stroke = pair[1] if pair.size() > 1 else null
 
 ## Recorta cada celda a la tierra firme (o la deja entera si el nivel no tiene geografía)
 func _build_pieces() -> void:
@@ -153,17 +157,34 @@ func _build_pieces() -> void:
 			continue
 		var cell_bounds := GeoDatabase.bounds_of(cell.polygon)
 		for i in land.size():
-			if not cell_bounds.intersects(_land_bounds[i]):
+			var lb := _land_bounds[i]
+			if not cell_bounds.intersects(lb):
+				continue
+			# Celda convexa: si las 4 esquinas del rectángulo están dentro, el polígono cabe entero sin Clipper
+			if cell_bounds.encloses(lb) and _rect_in_convex(lb, cell.polygon):
+				if land[i].size() >= 3:
+					cell.pieces.append(land[i])
 				continue
 			for piece in Geometry2D.intersect_polygons(cell.polygon, land[i]):
 				if piece.size() >= 3:
 					cell.pieces.append(piece)
 		# Capital en una isla diminuta o en el mar: un islote alrededor mantiene visible su dueño
-		if not cell.pieces.any(func(p): return Geometry2D.is_point_in_polygon(cell.capital_pos, p)):
+		var has_capital := false
+		for p in cell.pieces:
+			if Geometry2D.is_point_in_polygon(cell.capital_pos, p):
+				has_capital = true
+				break
+		if not has_capital:
 			var r = cell.base_node.radius * ISLET_RADIUS_FACTOR
 			for piece in Geometry2D.intersect_polygons(_circle(cell.capital_pos, r), cell.polygon):
 				cell.pieces.append(piece)
 		cell.fills = FilledPolygon.build_all(cell.pieces)
+
+static func _rect_in_convex(rect: Rect2, poly: PackedVector2Array) -> bool:
+	return Geometry2D.is_point_in_polygon(rect.position, poly) \
+		and Geometry2D.is_point_in_polygon(Vector2(rect.end.x, rect.position.y), poly) \
+		and Geometry2D.is_point_in_polygon(rect.end, poly) \
+		and Geometry2D.is_point_in_polygon(Vector2(rect.position.x, rect.end.y), poly)
 
 static func _circle(center: Vector2, r: float, segments: int = 32) -> PackedVector2Array:
 	var pts := PackedVector2Array()

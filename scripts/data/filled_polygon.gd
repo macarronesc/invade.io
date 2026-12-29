@@ -6,6 +6,9 @@ class_name FilledPolygon
 ## que se tocan; aquí se triangula al cargar y, si falla, se limpia el polígono antes.
 
 const CLEAN_OFFSET := 0.5
+## Ear-clipping in Geometry2D.triangulate_polygon is O(n²); bisecting very large
+## landmasses (e.g. Eurasia) before triangulating cuts build time in half with the same draw call.
+const LARGE_POLY_THRESHOLD := 500
 
 var points: PackedVector2Array
 var indices: PackedInt32Array
@@ -25,14 +28,50 @@ static func _localized(poly: PackedVector2Array) -> PackedVector2Array:
 		local[i] = poly[i] - origin
 	return local
 
+static func _build_split(poly: PackedVector2Array) -> Array[FilledPolygon]:
+	var out: Array[FilledPolygon] = []
+	var b := GeoDatabase.bounds_of(poly)
+	var pad := 1.0
+	var boxes: Array[PackedVector2Array]
+	if b.size.x >= b.size.y:
+		var mx := b.position.x + b.size.x * 0.5
+		boxes = [
+			PackedVector2Array([Vector2(b.position.x - pad, b.position.y - pad), Vector2(mx, b.position.y - pad), Vector2(mx, b.end.y + pad), Vector2(b.position.x - pad, b.end.y + pad)]),
+			PackedVector2Array([Vector2(mx, b.position.y - pad), Vector2(b.end.x + pad, b.position.y - pad), Vector2(b.end.x + pad, b.end.y + pad), Vector2(mx, b.end.y + pad)]),
+		]
+	else:
+		var my := b.position.y + b.size.y * 0.5
+		boxes = [
+			PackedVector2Array([Vector2(b.position.x - pad, b.position.y - pad), Vector2(b.end.x + pad, b.position.y - pad), Vector2(b.end.x + pad, my), Vector2(b.position.x - pad, my)]),
+			PackedVector2Array([Vector2(b.position.x - pad, my), Vector2(b.end.x + pad, my), Vector2(b.end.x + pad, b.end.y + pad), Vector2(b.position.x - pad, b.end.y + pad)]),
+		]
+	for box in boxes:
+		for piece in Geometry2D.intersect_polygons(box, poly):
+			if piece.size() < 3:
+				continue
+			var pidx := Geometry2D.triangulate_polygon(piece)
+			if pidx.is_empty():
+				return []
+			out.append(FilledPolygon.new(piece, pidx))
+	return out
+
 ## Una o varias piezas listas para dibujar (vacío si el polígono es degenerado)
 static func build(poly: PackedVector2Array) -> Array[FilledPolygon]:
 	var out: Array[FilledPolygon] = []
 	if poly.size() < 3:
 		return out
-	# Los triángulos de borde pierden precisión con coordenadas de mapa. Los
-	# polígonos mayores conservan el camino original para no cambiar su topología.
-	var idx := Geometry2D.triangulate_polygon(_localized(poly) if poly.size() == 3 else poly)
+	if poly.size() == 3:
+		var cross := (poly[1] - poly[0]).cross(poly[2] - poly[0])
+		if absf(cross) > 0.0:
+			var tri := PackedInt32Array([0, 1, 2] if cross > 0.0 else [0, 2, 1])
+			out.append(FilledPolygon.new(poly, tri))
+			return out
+	if poly.size() >= LARGE_POLY_THRESHOLD:
+		var split := _build_split(poly)
+		if not split.is_empty():
+			return split
+	# Los polígonos mayores conservan el camino original para no cambiar su topología.
+	var idx := Geometry2D.triangulate_polygon(poly)
 	if not idx.is_empty():
 		out.append(FilledPolygon.new(poly, idx))
 		return out
@@ -75,9 +114,18 @@ static func build_all(polys: Array) -> Array[FilledPolygon]:
 
 ## Builds a single triangulated stroke mesh for an array of polylines (miter-clamped joins).
 static func build_stroke_batch(lines: Array, width: float) -> FilledPolygon:
-	var half_w := width * 0.5
-	if half_w <= 0.0:
-		return null
+	var pair := _build_stroke_batches(lines, width, 0.0, false)
+	return pair[0] if not pair.is_empty() else null
+
+## Builds two triangulated stroke meshes sharing identical polyline topology, normals, and indices.
+static func build_stroke_batch_pair(lines: Array, width_a: float, width_b: float) -> Array[FilledPolygon]:
+	return _build_stroke_batches(lines, width_a, width_b, true)
+
+static func _build_stroke_batches(lines: Array, width_a: float, width_b: float, dual: bool) -> Array[FilledPolygon]:
+	var half_a := width_a * 0.5
+	var half_b := width_b * 0.5
+	if half_a <= 0.0 and (not dual or half_b <= 0.0):
+		return []
 	var total_pts := 0
 	var total_idx := 0
 	for line in lines:
@@ -86,54 +134,64 @@ static func build_stroke_batch(lines: Array, width: float) -> FilledPolygon:
 			total_pts += n * 2
 			total_idx += (n - 1) * 6
 	if total_idx == 0:
-		return null
-	var pts := PackedVector2Array()
+		return []
+	var pts_a := PackedVector2Array()
+	var pts_b := PackedVector2Array()
 	var idx := PackedInt32Array()
-	pts.resize(total_pts)
+	if half_a > 0.0:
+		pts_a.resize(total_pts)
+	if dual and half_b > 0.0:
+		pts_b.resize(total_pts)
 	idx.resize(total_idx)
+	var emit_a := half_a > 0.0
+	var emit_b := dual and half_b > 0.0
 	var p_off := 0
 	var i_off := 0
-	var miter_limit := half_w * 2.0
 	for line in lines:
 		if not (line is PackedVector2Array) or line.size() < 2:
 			continue
 		var line_pts: PackedVector2Array = line
 		var n: int = line_pts.size()
 		var closed: bool = n >= 3 and line_pts[0].distance_squared_to(line_pts[n - 1]) <= 0.01
+		var n_prev := Vector2.ZERO
+		if closed:
+			var d0 := line_pts[0] - line_pts[n - 2]
+			var l0 := d0.length()
+			if l0 > 1e-4:
+				n_prev = Vector2(-d0.y, d0.x) / l0
 		for i in n:
 			var cur: Vector2 = line_pts[i]
-			var has_prev: bool = i > 0 or closed
-			var has_next: bool = i < n - 1 or closed
-			var n_prev := Vector2.ZERO
 			var n_next := Vector2.ZERO
-			if has_prev:
-				var prev_pt: Vector2 = line_pts[i - 1] if i > 0 else line_pts[n - 2]
-				var d := cur - prev_pt
-				var l := d.length()
-				if l > 1e-4:
-					n_prev = Vector2(-d.y, d.x) / l
-			if has_next:
+			if i < n - 1 or closed:
 				var next_pt: Vector2 = line_pts[i + 1] if i < n - 1 else line_pts[1]
 				var d := next_pt - cur
 				var l := d.length()
 				if l > 1e-4:
 					n_next = Vector2(-d.y, d.x) / l
-			var offset_vec := Vector2.ZERO
+			var unit_offset := Vector2.ZERO
 			if n_prev != Vector2.ZERO and n_next != Vector2.ZERO:
 				var bisector := n_prev + n_next
 				var bl := bisector.length()
 				if bl > 1e-3:
 					bisector /= bl
 					var denom := maxf(0.5, bisector.dot(n_prev))
-					offset_vec = bisector * minf(miter_limit, half_w / denom)
+					unit_offset = bisector * minf(2.0, 1.0 / denom)
 				else:
-					offset_vec = n_prev * half_w
+					unit_offset = n_prev
 			elif n_next != Vector2.ZERO:
-				offset_vec = n_next * half_w
+				unit_offset = n_next
 			else:
-				offset_vec = n_prev * half_w
-			pts[p_off + i * 2] = cur + offset_vec
-			pts[p_off + i * 2 + 1] = cur - offset_vec
+				unit_offset = n_prev
+			var p_idx := p_off + i * 2
+			if emit_a:
+				var off_a := unit_offset * half_a
+				pts_a[p_idx] = cur + off_a
+				pts_a[p_idx + 1] = cur - off_a
+			if emit_b:
+				var off_b := unit_offset * half_b
+				pts_b[p_idx] = cur + off_b
+				pts_b[p_idx + 1] = cur - off_b
+			n_prev = n_next
 		for i in n - 1:
 			var a := p_off + i * 2
 			var b := a + 1
@@ -147,7 +205,10 @@ static func build_stroke_batch(lines: Array, width: float) -> FilledPolygon:
 			idx[i_off + 5] = b
 			i_off += 6
 		p_off += n * 2
-	return FilledPolygon.new(pts, idx)
+	var out: Array[FilledPolygon] = [FilledPolygon.new(pts_a, idx) if emit_a else null]
+	if dual:
+		out.append(FilledPolygon.new(pts_b, idx) if emit_b else null)
+	return out
 
 func draw(canvas: CanvasItem, color: Color) -> void:
 	_color_buf[0] = color
