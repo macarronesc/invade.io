@@ -35,7 +35,12 @@ static func challenge_id(day: int) -> String:
 	return "%s%d" % [DAILY_CHALLENGE_PREFIX, day]
 
 static func is_challenge(level_id: String) -> bool:
-	return level_id.begins_with(DAILY_CHALLENGE_PREFIX)
+	if not level_id.begins_with(DAILY_CHALLENGE_PREFIX):
+		return false
+	var digits := level_id.substr(DAILY_CHALLENGE_PREFIX.length())
+	return digits.is_valid_int() and str(int(digits)) == digits
 
 static func challenge_day(level_id: String) -> int:
+	if not is_challenge(level_id):
+		return -1
 	return int(level_id.substr(DAILY_CHALLENGE_PREFIX.length()))

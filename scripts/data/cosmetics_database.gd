@@ -102,8 +102,11 @@ static func unlock_text(item: Dictionary) -> String:
 		return LocaleStrings.text("unlock_rank") % int(item["rank"])
 	if item.has("invasion"):
 		return LocaleStrings.text("unlock_invasion") % LevelDatabase.continent_name(item["invasion"])
-	return LocaleStrings.text("unlock_continent") % LevelDatabase.continent_name(item.get("continent", ""))
+	if item.has("continent"):
+		return LocaleStrings.text("unlock_continent") % LevelDatabase.continent_name(item["continent"])
+	return ""
 
 ## Nombre en el idioma actual
 static func item_name(item: Dictionary) -> String:
-	return LocaleStrings.text("cosmetic_%s" % item["id"])
+	var id := str(item.get("id", ""))
+	return LocaleStrings.text("cosmetic_%s" % id) if id != "" else ""

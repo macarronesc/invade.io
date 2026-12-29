@@ -59,6 +59,10 @@ for (const locale of ['', 'es/']) {
     }
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await page.screenshot({ path: info.outputPath('home-full.png'), fullPage: true });
+    await page.goto(`${locale}play/`);
+    const playNow = page.locator('.page-intro a.button');
+    await expect(playNow).toHaveAttribute('href', '/invade.io/play/game/');
+    await expect(playNow).toBeInViewport();
     await page.goto(`${locale}download/`);
     await expect(page.locator('.platform-grid .card')).toHaveCount(4);
     await expect(page.locator('.primary-card a')).toHaveAttribute('href', /play\.google\.com/);

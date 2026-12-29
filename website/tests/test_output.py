@@ -38,6 +38,15 @@ class OutputChecks(unittest.TestCase):
             self.assertEqual(sum("Private/source" in e for e in errors), 2)
             self.assertTrue(any("Sensitive material" in e for e in errors))
 
+    def test_game_shell_has_share_preview(self):
+        shell = (Path(__file__).resolve().parents[1] / "game/shell.html").read_text()
+        for tag in ('name="description"', 'property="og:title"', 'property="og:description"',
+                    'property="og:image" content="https://macarronesc.github.io/invade.io/social.png"',
+                    'property="og:url" content="https://macarronesc.github.io/invade.io/play/game/"',
+                    'name="twitter:card"'):
+            self.assertIn(tag, shell)
+        self.assertNotIn("$GODOT_HEAD_INCLUDE", shell)
+
 
 if __name__ == "__main__":
     unittest.main()

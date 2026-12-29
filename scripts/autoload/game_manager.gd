@@ -122,6 +122,12 @@ var normalized_battle: bool = false
 
 const ACHIEVEMENT_UNLOCKED := "unlocked"
 const ACHIEVEMENT_CLAIMED := "claimed"
+const MAX_COINS := 1_000_000_000
+const MAX_EXPERIENCE := 1_000_000_000
+const MAX_STAT_VALUE := 1_000_000_000
+const MAX_CONQUEST_NEXT := 1_000_000
+const MAX_SEEN_TIPS := 128
+const MAX_TIP_ID_LEN := 64
 
 ## Multiplicador de producción de las facciones enemigas en la batalla actual (curva de dificultad)
 var enemy_production_multiplier: float = 1.0
@@ -138,6 +144,8 @@ var _save_batch_depth := 0
 var _save_requested := false
 var _save_scheduled := false
 var _save_timer: Timer
+var _storage := SaveStorage.new()
+var _conquered_city_set: Dictionary = {}
 const SAVE_DELAY := 0.5
 
 func _init() -> void:
@@ -277,7 +285,7 @@ func buy_upgrade(upgrade_id: String) -> bool:
 	return true
 
 func add_coins(amount: int) -> void:
-	coins += amount
+	coins = clampi(coins + amount, 0, MAX_COINS)
 	save_game()
 	EventBus.coins_updated.emit(coins)
 
@@ -384,9 +392,10 @@ func award_defeat_gold(level_id: String, unique_captures: int, seconds: float) -
 	return amount
 
 func complete_level(level_id: String, stars: int, medal: bool = false) -> void:
+	var clamped_stars := clampi(stars, 1, 3)
 	var current_stars: int = int(completed_levels.get(level_id, 0))
-	if stars > current_stars:
-		completed_levels[level_id] = stars
+	if clamped_stars > current_stars:
+		completed_levels[level_id] = clamped_stars
 	if medal and not medals.has(level_id):
 		medals.append(level_id)
 
@@ -411,6 +420,20 @@ func get_next_level(level_id: String) -> String:
 	var ids := LevelDatabase.get_level_ids()
 	var i := ids.find(level_id)
 	return ids[i + 1] if i >= 0 and i + 1 < ids.size() else ""
+
+## Siguiente nivel jugable para cualquier modo ("" si no hay siguiente)
+func next_level_for(level_id: String) -> String:
+	match LevelDatabase.mode_of(level_id):
+		"daily":
+			return ""
+		"invasion":
+			return next_invasion_level(level_id)
+		"conquest":
+			return LevelGenerator.conquest_id(LevelGenerator.conquest_index(level_id) + 1)
+		"ascension":
+			return next_ascension_level(level_id)
+		_:
+			return get_next_level(level_id)
 
 ## Nivel que carga la batalla sin perder el punto de la campaña
 func get_battle_level_id() -> String:
@@ -455,13 +478,23 @@ func player_level() -> int:
 	return PlayerRank.level(experience)
 
 func is_continent_complete(continent_id: String) -> bool:
-	return LevelDatabase.get_continent_level_ids(continent_id).all(func(id): return completed_levels.has(id))
+	for id in LevelDatabase.get_continent_level_ids(continent_id):
+		if not completed_levels.has(id):
+			return false
+	return true
 
 func completed_continents_count() -> int:
-	return LevelDatabase.get_continents().filter(func(c): return is_continent_complete(c["id"])).size()
+	var count := 0
+	for c in LevelDatabase.get_continents():
+		if is_continent_complete(c["id"]):
+			count += 1
+	return count
 
 func is_campaign_complete() -> bool:
-	return LevelDatabase.get_continents().all(func(c): return is_continent_complete(c["id"]))
+	for c in LevelDatabase.get_continents():
+		if not is_continent_complete(c["id"]):
+			return false
+	return true
 
 # =========================================================================
 # Ascension: la campaña repetida con enemigos más duros; cada nivel exige completar el anterior
@@ -480,12 +513,20 @@ func is_ascension_unlocked(tier: int) -> bool:
 	return is_campaign_complete() if tier == Ascension.MIN_TIER else is_ascension_complete(tier - 1)
 
 func is_ascension_complete(tier: int) -> bool:
-	return Ascension.tier_level_ids(tier).all(func(id): return ascension_stars.has(id))
+	if ascension_stars.is_empty():
+		return false
+	for id in Ascension.tier_level_ids(tier):
+		if not ascension_stars.has(id):
+			return false
+	return true
 
 func ascension_tiers_completed() -> int:
+	if ascension_stars.is_empty():
+		return 0
 	var done := 0
 	for tier in range(Ascension.MIN_TIER, Ascension.MAX_TIER + 1):
-		done += 1 if is_ascension_complete(tier) else 0
+		if is_ascension_complete(tier):
+			done += 1
 	return done
 
 func perfect_ascension_tiers() -> int:
@@ -493,7 +534,13 @@ func perfect_ascension_tiers() -> int:
 		return 0
 	var done := 0
 	for tier in range(Ascension.MIN_TIER, Ascension.MAX_TIER + 1):
-		done += 1 if Ascension.tier_level_ids(tier).all(func(id): return int(ascension_stars.get(id, 0)) == 3) else 0
+		var perfect := true
+		for id in Ascension.tier_level_ids(tier):
+			if int(ascension_stars.get(id, 0)) != 3:
+				perfect = false
+				break
+		if perfect:
+			done += 1
 	return done
 
 func ascension_stars_in_tier(tier: int) -> int:
@@ -551,28 +598,57 @@ func invasion_level_stars(level_id: String) -> int:
 	return int(invasion_stars.get(level_id, 0))
 
 func region_completed_fronts(region_id: String) -> int:
-	return InvasionDatabase.get_region_level_ids(region_id).filter(func(id): return int(invasion_stars.get(id, 0)) > 0).size()
+	if invasion_stars.is_empty():
+		return 0
+	var count := 0
+	for step in range(1, InvasionDatabase.FRONTS + 1):
+		if int(invasion_stars.get(InvasionDatabase.level_id(region_id, step), 0)) > 0:
+			count += 1
+	return count
 
 func region_stars(region_id: String) -> int:
+	if invasion_stars.is_empty():
+		return 0
 	var total := 0
-	for id in InvasionDatabase.get_region_level_ids(region_id):
-		total += int(invasion_stars.get(id, 0))
+	for step in range(1, InvasionDatabase.FRONTS + 1):
+		total += int(invasion_stars.get(InvasionDatabase.level_id(region_id, step), 0))
 	return total
 
 func is_region_complete(region_id: String) -> bool:
 	return region_completed_fronts(region_id) == InvasionDatabase.FRONTS
 
 func is_region_mastered(region_id: String) -> bool:
-	return InvasionDatabase.get_region_level_ids(region_id).all(func(id): return int(invasion_stars.get(id, 0)) == 3)
+	if invasion_stars.is_empty():
+		return false
+	for step in range(1, InvasionDatabase.FRONTS + 1):
+		if int(invasion_stars.get(InvasionDatabase.level_id(region_id, step), 0)) != 3:
+			return false
+	return true
 
 func completed_invasion_regions() -> int:
-	return InvasionDatabase.get_regions().filter(func(r): return is_region_complete(r["id"])).size()
+	if invasion_stars.is_empty():
+		return 0
+	var count := 0
+	for r in InvasionDatabase.get_regions():
+		if is_region_complete(r["id"]):
+			count += 1
+	return count
 
 func mastered_invasion_regions() -> int:
-	return InvasionDatabase.get_regions().filter(func(r): return is_region_mastered(r["id"])).size()
+	if invasion_stars.is_empty():
+		return 0
+	var count := 0
+	for r in InvasionDatabase.get_regions():
+		if is_region_mastered(r["id"]):
+			count += 1
+	return count
 
 func total_invasion_fronts() -> int:
-	return invasion_stars.values().filter(func(stars): return int(stars) > 0).size()
+	var count := 0
+	for stars in invasion_stars.values():
+		if int(stars) > 0:
+			count += 1
+	return count
 
 func total_invasion_stars() -> int:
 	var total := 0
@@ -581,7 +657,12 @@ func total_invasion_stars() -> int:
 	return total
 
 func all_regions_complete(continent_id: String) -> bool:
-	return InvasionDatabase.get_regions_by_continent(continent_id).all(func(r): return is_region_complete(r["id"]))
+	if invasion_stars.is_empty():
+		return false
+	for r in InvasionDatabase.get_regions_by_continent(continent_id):
+		if not is_region_complete(r["id"]):
+			return false
+	return true
 
 ## Primera región pendiente de un continente ya desbloqueado; si no hay, la primera.
 func recommended_invasion_region(continent_id: String = "") -> String:
@@ -716,11 +797,14 @@ func is_achievement_claimed(id: String) -> bool:
 	return achievements.get(id, "") == ACHIEVEMENT_CLAIMED
 
 ## Devuelve true si el logro se acaba de desbloquear
-func unlock_achievement(id: String) -> bool:
+func unlock_achievement(id: String, defer_save: bool = false) -> bool:
 	if achievements.has(id):
 		return false
 	achievements[id] = ACHIEVEMENT_UNLOCKED
-	save_game()
+	if defer_save:
+		request_save()
+	else:
+		save_game()
 	return true
 
 ## Cobra la recompensa de un logro desbloqueado; devuelve el oro concedido (0 si no procede)
@@ -772,6 +856,8 @@ func has_seen_tip(tip_id: String) -> bool:
 	return seen_tips.has(tip_id)
 
 func mark_tip_seen(tip_id: String) -> void:
+	if tip_id.is_empty() or tip_id.length() > MAX_TIP_ID_LEN or seen_tips.size() >= MAX_SEEN_TIPS:
+		return
 	if not seen_tips.has(tip_id):
 		seen_tips.append(tip_id)
 		save_game()
@@ -792,13 +878,18 @@ func set_language(lang: String) -> void:
 ## Registra la victoria en una región de conquista; devuelve el oro (siempre suma, sin repeticiones).
 ## Cerrar una expedición (su región final, con jefe) paga el doble.
 func complete_conquest(index: int) -> int:
-	conquest_next = maxi(conquest_next, index + 1)
-	var finale := 2.0 if LevelGenerator.is_expedition_finale(index) else 1.0
-	return int(round((100 + 15 * mini(index, CONQUEST_GOLD_CAP_INDEX)) * finale * get_gold_multiplier()))
+	var safe_index := maxi(0, index)
+	conquest_next = mini(MAX_CONQUEST_NEXT, maxi(conquest_next, safe_index + 1))
+	var finale := 2.0 if LevelGenerator.is_expedition_finale(safe_index) else 1.0
+	return int(round((100 + 15 * mini(safe_index, CONQUEST_GOLD_CAP_INDEX)) * finale * get_gold_multiplier()))
 
 ## Ciudades de la colección de un continente ya en el atlas
 func collection_progress(continent_id: String) -> int:
-	return LevelDatabase.collection_cities(continent_id).filter(func(c): return conquered_cities.has(c)).size()
+	var count := 0
+	for c in LevelDatabase.collection_cities(continent_id):
+		if _conquered_city_set.has(c):
+			count += 1
+	return count
 
 func is_collection_complete(continent_id: String) -> bool:
 	var cities := LevelDatabase.collection_cities(continent_id)
@@ -813,12 +904,17 @@ func claim_collection(continent_id: String) -> int:
 	return COLLECTION_GOLD
 
 func claimable_collection_count() -> int:
-	return LevelDatabase.get_continents().filter(func(c): return is_collection_complete(c["id"]) and not collections_claimed.has(c["id"])).size()
+	var count := 0
+	for c in LevelDatabase.get_continents():
+		if is_collection_complete(c["id"]) and not collections_claimed.has(c["id"]):
+			count += 1
+	return count
 
 ## Añade una ciudad real al atlas (devuelve true si era nueva)
 func conquer_city(city_key: String) -> bool:
-	if not GeoDatabase.has_city(city_key) or conquered_cities.has(city_key):
+	if not GeoDatabase.has_city(city_key) or _conquered_city_set.has(city_key):
 		return false
+	_conquered_city_set[city_key] = true
 	conquered_cities.append(city_key)
 	return true
 
@@ -888,7 +984,7 @@ func set_setting(key: String, value: Variant, immediate_save: bool = true) -> vo
 	else:
 		settings[key] = _setting_number(key, value)
 	if key in ["volume", "music_volume"]:
-		AudioManager.apply_volumes()
+		EventBus.audio_settings_changed.emit()
 	if key in ["share_analytics", "share_crashes"]:
 		var privacy_error := _write_privacy_settings()
 		if privacy_error != OK:
@@ -1012,6 +1108,9 @@ func begin_save_batch() -> void:
 
 func end_save_batch() -> Error:
 	assert(_save_batch_depth > 0)
+	if _save_batch_depth <= 0:
+		push_error("end_save_batch called without matching begin_save_batch")
+		return OK
 	_save_batch_depth -= 1
 	if _save_batch_depth == 0 and _save_requested:
 		_save_requested = false
@@ -1052,17 +1151,7 @@ func _save_game_files() -> Error:
 		_save_requested = true
 		return OK
 	var text := JSON.stringify(save_data())
-	if FileAccess.file_exists(save_path):
-		var previous := _read_save(save_path)
-		if previous["error"] != OK:
-			return _set_save_status(previous["error"])
-		# Compare the serialized bytes: parsing JSON turns integers into floats.
-		if previous["text"] == text:
-			return _set_save_status(OK)
-		var error := _write_save_text(save_path + ".previous", previous["text"])
-		if error != OK:
-			return _set_save_status(error)
-	return _set_save_status(_write_save_text(save_path, text))
+	return _set_save_status(_storage.commit_save(save_path, text, SAVE_VERSION, _write_save_text))
 
 func _set_save_status(error: Error) -> Error:
 	if save_error != error:
@@ -1072,67 +1161,26 @@ func _set_save_status(error: Error) -> Error:
 
 ## Privacy choices live beside the save so an older `.previous` copy cannot undo them.
 func privacy_path() -> String:
-	return save_path + ".privacy.json"
+	return SaveStorage.privacy_path_for(save_path)
 
 func _write_privacy_settings() -> Error:
-	var error := _write_save_text(privacy_path(), JSON.stringify({
-		"share_analytics": bool(settings["share_analytics"]),
-		"share_crashes": bool(settings["share_crashes"]),
-	}))
+	var error := SaveStorage.write_privacy(save_path, settings, _write_save_text)
 	_privacy_dirty = error != OK # Se reintenta en el siguiente guardado.
 	return error
 
 func _load_privacy_settings() -> void:
-	var file := FileAccess.open(privacy_path(), FileAccess.READ)
-	if not file:
-		return
-	if file.get_length() > 4096:
-		return
-	var json := JSON.new()
-	if json.parse(file.get_as_text()) != OK or not json.data is Dictionary:
-		return
-	var saved: Dictionary = json.data
-	for key in ["share_analytics", "share_crashes"]:
-		# Si las dos copias discrepan (p. ej. falló una escritura), gana la opción más privada.
-		if saved.get(key) is bool:
-			settings[key] = settings[key] and saved[key]
+	SaveStorage.apply_privacy_sidecar(save_path, settings)
 
 ## La carga local acepta campos antiguos; la importación exige además la estructura del juego.
 func _read_save(path: String) -> Dictionary:
-	var file := FileAccess.open(path, FileAccess.READ)
-	if not file:
-		return {"error": FileAccess.get_open_error()}
-	if file.get_length() > MAX_SAVE_BYTES:
-		return {"error": ERR_INVALID_DATA}
-	var json := JSON.new()
-	var text := file.get_as_text()
-	if json.parse(text) != OK or not json.data is Dictionary:
-		return {"error": ERR_PARSE_ERROR}
-	if json.data.has("version"):
-		var version: Variant = json.data["version"]
-		if not (version is int or version is float) or not is_finite(float(version)) or float(version) < 0.0 or float(version) != floorf(float(version)):
-			return {"error": ERR_INVALID_DATA}
-		if float(version) > SAVE_VERSION:
-			return {"error": ERR_UNAVAILABLE}
-	return {"error": OK, "data": json.data, "text": text}
+	return SaveStorage.read_save(path, SAVE_VERSION)
 
 ## También utilizado por la copia manual; nunca truncar el archivo de destino.
 func write_save(path: String, data: Dictionary) -> Error:
 	return _write_save_text(path, JSON.stringify(data))
 
 func _write_save_text(path: String, text: String) -> Error:
-	# Escritura atómica: un cierre inesperado a mitad de escritura no corrompe la partida
-	var tmp_path = path + ".tmp"
-	var file = FileAccess.open(tmp_path, FileAccess.WRITE)
-	if not file:
-		return FileAccess.get_open_error()
-	file.store_string(text)
-	file.flush()
-	var error := file.get_error()
-	file.close()
-	if error != OK:
-		return error
-	return DirAccess.rename_absolute(tmp_path, path)
+	return SaveStorage.write_text_atomic(path, text)
 
 func import_save(path: String) -> Error:
 	if _save_blocked:
@@ -1159,7 +1207,7 @@ func import_save(path: String) -> Error:
 	var privacy_error := _write_privacy_settings()
 	if privacy_error != OK:
 		_set_save_status(privacy_error)
-	AudioManager.apply_volumes()
+	EventBus.audio_settings_changed.emit()
 	EventBus.settings_changed.emit()
 	EventBus.save_replaced.emit()
 	return OK
@@ -1167,19 +1215,18 @@ func import_save(path: String) -> Error:
 func load_game() -> Error:
 	_save_blocked = false
 	save_recovered = false
+	_storage.invalidate_cache()
 	var loaded := _read_save(save_path)
 	if loaded["error"] == OK:
 		_apply_save(loaded["data"])
 		_load_privacy_settings()
+		_storage.cache(save_path, loaded["text"])
 		return _set_save_status(OK)
 	if loaded["error"] == ERR_UNAVAILABLE:
 		_save_blocked = true # Una versión antigua nunca sobrescribe una partida más nueva.
 		return _set_save_status(ERR_UNAVAILABLE)
 	if loaded["error"] in [ERR_PARSE_ERROR, ERR_INVALID_DATA]:
-		var corrupt_path := save_path + ".corrupt"
-		if FileAccess.file_exists(corrupt_path):
-			corrupt_path += ".%d" % Time.get_ticks_usec()
-		var error := DirAccess.rename_absolute(save_path, corrupt_path)
+		var error := SaveStorage.quarantine_corrupt(save_path)
 		if error != OK:
 			return _set_save_status(error)
 	elif loaded["error"] != ERR_FILE_NOT_FOUND:
@@ -1189,7 +1236,10 @@ func load_game() -> Error:
 		_apply_save(previous["data"])
 		_load_privacy_settings()
 		save_recovered = true
-		var error := write_save(save_path, save_data())
+		var recovered_text := JSON.stringify(save_data())
+		var error := _write_save_text(save_path, recovered_text)
+		if error == OK:
+			_storage.cache(save_path, recovered_text)
 		save_error = error
 		save_status_changed.emit()
 		return error
@@ -1213,11 +1263,11 @@ func reset_save() -> Error:
 	settings = current_settings
 	sound_muted = current_sound_muted
 	music_muted = current_music_muted
-	AudioManager.apply_volumes()
+	EventBus.audio_settings_changed.emit()
 	var error := save_game()
 	if error != OK:
 		_apply_save(previous)
-		AudioManager.apply_volumes()
+		EventBus.audio_settings_changed.emit()
 		return error
 	var privacy_error := _write_privacy_settings()
 	if privacy_error != OK:
@@ -1254,7 +1304,7 @@ func _apply_save(data: Dictionary) -> void:
 				settings[key] = _as_bool(saved_settings[key])
 			else:
 				settings[key] = _setting_number(key, saved_settings[key])
-	experience = maxi(0, _as_int(data.get("experience"), 0))
+	experience = clampi(_as_int(data.get("experience"), 0), 0, MAX_EXPERIENCE)
 	var saved_missions := _as_dict(data.get("missions"))
 	var mission_day := _as_int(saved_missions.get("day"), -1)
 	var definitions := DailyMissions.for_ids(_as_array(saved_missions.get("ids")))
@@ -1279,7 +1329,7 @@ func _apply_save(data: Dictionary) -> void:
 		var seconds = times[id]
 		if _is_campaign_level(id) and (seconds is float or seconds is int) and is_finite(float(seconds)) and seconds >= 0:
 			campaign_best[id] = float(seconds)
-	coins = maxi(0, _as_int(data.get("coins"), DEFAULT_COINS))
+	coins = clampi(_as_int(data.get("coins"), DEFAULT_COINS), 0, MAX_COINS)
 	var saved_upgrades := _as_dict(data.get("upgrades"))
 	upgrades = {}
 	for key in UPGRADES:
@@ -1317,7 +1367,10 @@ func _apply_save(data: Dictionary) -> void:
 			unlocked_levels.append(l)
 	seen_tips.clear()
 	for t in _as_array(data.get("seen_tips")):
-		seen_tips.append(str(t))
+		if t is String and not t.is_empty() and t.length() <= MAX_TIP_ID_LEN and not seen_tips.has(t):
+			seen_tips.append(t)
+			if seen_tips.size() >= MAX_SEEN_TIPS:
+				break
 	current_level_id = str(data.get("current_level_id", ""))
 	if not _is_campaign_level(current_level_id):
 		current_level_id = FIRST_LEVEL_ID
@@ -1329,27 +1382,31 @@ func _apply_save(data: Dictionary) -> void:
 	stats = {}
 	var saved_stats := _as_dict(data.get("stats"))
 	for key in saved_stats:
-		stats[key] = maxi(0, _as_int(saved_stats[key], 0))
+		if key is String and not key.is_empty() and key.length() <= 64 and stats.size() < 128:
+			stats[key] = clampi(_as_int(saved_stats[key], 0), 0, MAX_STAT_VALUE)
 	achievements = {}
 	var saved_achievements := _as_dict(data.get("achievements"))
 	for key in saved_achievements:
-		if saved_achievements[key] in [ACHIEVEMENT_UNLOCKED, ACHIEVEMENT_CLAIMED]:
+		if key is String and not AchievementDatabase.get_by_id(key).is_empty() and saved_achievements[key] in [ACHIEVEMENT_UNLOCKED, ACHIEVEMENT_CLAIMED]:
 			achievements[key] = saved_achievements[key]
 	var saved_daily := _as_dict(data.get("daily"))
-	daily = {"last_claim_day": -1, "streak": 0, "challenge_day": -1}
-	for key in daily:
-		daily[key] = _as_int(saved_daily.get(key), daily[key])
+	daily = {
+		"last_claim_day": maxi(-1, _as_int(saved_daily.get("last_claim_day"), -1)),
+		"streak": clampi(_as_int(saved_daily.get("streak"), 0), 0, MAX_CONQUEST_NEXT),
+		"challenge_day": maxi(-1, _as_int(saved_daily.get("challenge_day"), -1)),
+	}
 	var lang := LanguageCatalog.normalize(str(data.get("language", "")))
 	if lang == "":
 		# New installs and saves without a valid language follow the device.
 		lang = LanguageCatalog.preferred_from_system()
 	language = lang
 	has_started = _as_bool(data.get("has_started"))
-	conquest_next = maxi(0, _as_int(data.get("conquest_next"), 0))
+	conquest_next = clampi(_as_int(data.get("conquest_next"), 0), 0, MAX_CONQUEST_NEXT)
 	var saved_cities := {}
 	for c in _as_array(data.get("conquered_cities")):
 		if c is String and GeoDatabase.has_city(c):
 			saved_cities[c] = true
+	_conquered_city_set = saved_cities
 	conquered_cities.assign(saved_cities.keys())
 	cosmetics_owned.clear()
 	for c in _as_array(data.get("cosmetics_owned")):

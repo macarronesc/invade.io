@@ -148,10 +148,15 @@ static func conquest_id(index: int) -> String:
 	return "%s%d" % [CONQUEST_PREFIX, index]
 
 static func is_conquest(level_id: String) -> bool:
-	return level_id.begins_with(CONQUEST_PREFIX)
+	if not level_id.begins_with(CONQUEST_PREFIX):
+		return false
+	var digits := level_id.substr(CONQUEST_PREFIX.length())
+	return digits.is_valid_int() and int(digits) >= 0 and str(int(digits)) == digits
 
 static func conquest_index(level_id: String) -> int:
-	return maxi(0, int(level_id.substr(CONQUEST_PREFIX.length())))
+	if not is_conquest(level_id):
+		return 0
+	return int(level_id.substr(CONQUEST_PREFIX.length()))
 
 static func conquest_difficulty(index: int) -> float:
 	return 0.15 + 0.03 * index

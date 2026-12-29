@@ -1,5 +1,30 @@
 # Store material — validation record
 
+## Release 1.1.0 validation
+
+Date: 29 December 2026. Target source version: **1.1.0** (Android versionCode 10).
+
+- Store listing copy, captions, alt text and rendered UI layouts did not change between
+  1.0.0 and 1.1.0 (this release covers rendering/map/audio/combat performance, tactical
+  AI fixes, architecture extraction, and stability/bug fixes). The verified 1.0.0 PNGs
+  (152 phone images, 76 tablet images and the feature graphic across 19 locales) are
+  carried forward unchanged; `docs/store_assets/manifest.json` records `version: 1.1.0`
+  to match `project.godot`. CI's `build-android` job runs a fresh 19-language
+  `store_assets.tscn` capture and packages `play-store-listing.zip` on the PR.
+- The 1.1.0 Play release notes cover all 19 locales and fit the 500-character limit
+  (177–494 characters, verified by `tools/tests/test_store_assets.py`). Non-EN/ES
+  translations are drafts pending native-speaker review.
+- Full regression suite (Godot 4.7.2): **8,974 passed, 0 failed**. Mobile suite:
+  **1,310 passed, 0 failed**. `launch_check --slow-startup`, `balance_check --flow`,
+  and `balance_check --ui` exited 0. Existing headless `Parameter "fd" is null.`
+  warnings and shutdown resource-leak warnings remain.
+- Python tools suite: **53 tests OK** (4 skipped). `tools/check_repository.py` (0
+  failures) and `tools/check_release.py --base origin/main` (`1.1.0`) pass.
+- Not run locally: full 19-language `store_assets.tscn` recapture, `actionlint`,
+  `shellcheck`, `gitleaks`, website build/Playwright suite (run in GitHub Actions CI),
+  physical-device testing, TalkBack/VoiceOver, native-speaker review of draft release
+  notes, and the Play Console checks listed in `docs/RELEASES.md`.
+
 ## Release 1.0.0 revalidation
 
 Date: 27 November 2026. Target source version: **1.0.0** (Android versionCode 9).

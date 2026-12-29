@@ -181,7 +181,7 @@ if [ -n "$BUNDLE" ]; then
 			fi
 		done
 		ok "$(basename "$so") alineado a 16 KB"
-	done < <(grep -oE "^ +[0-9]+ +[0-9-]+ +[0-9:]+ +base/lib/arm64-v8a/[^ ]+\.so" <<<"$LIST" | awk '{ print $NF }' | sort -u)
+	done < <(unzip -Z1 "$BUNDLE" 2>/dev/null | grep -E '^base/lib/arm64-v8a/[^/]+\.so$' | sort -u)
 
 	MANIFEST="$TMP/AndroidManifest.xml"
 	unzip -p "$BUNDLE" "base/manifest/AndroidManifest.xml" >"$MANIFEST" 2>/dev/null || true
@@ -199,15 +199,18 @@ $(strings -el "$MANIFEST" 2>/dev/null || true)"
 		else
 			MANIFEST_XML="$TMP/manifest.xml"
 			if "$JAVA" -jar "$BUNDLETOOL" dump manifest --bundle="$BUNDLE" --module=base >"$MANIFEST_XML" 2>"$TMP/bundletool.log"; then
-				if python3 - "$MANIFEST_XML" >"$TMP/permissions.txt" <<'PY'
+				if EXPECTED_MIN_SDK="$EXPECTED_MIN_SDK" EXPECTED_TARGET_SDK="$EXPECTED_TARGET_SDK" python3 - "$MANIFEST_XML" >"$TMP/permissions.txt" 2>"$TMP/manifest_err.txt" <<'PY'
+import os
 import sys
 import xml.etree.ElementTree as ET
 
 root = ET.parse(sys.argv[1]).getroot()
 android = "{http://schemas.android.com/apk/res/android}"
-assert root.attrib.get("package") == __import__("os").environ.get("EXPECTED_PACKAGE", "macarronesc.invadeio"), "Unexpected package"
+assert root.attrib.get("package") == os.environ.get("EXPECTED_PACKAGE", "macarronesc.invadeio"), "Unexpected package"
 sdk = root.find("uses-sdk")
-assert sdk is not None and sdk.attrib.get(android + "minSdkVersion") == "24" and sdk.attrib.get(android + "targetSdkVersion") == "36", "Unexpected SDK versions"
+min_sdk = os.environ.get("EXPECTED_MIN_SDK", "24")
+target_sdk = os.environ.get("EXPECTED_TARGET_SDK", "36")
+assert sdk is not None and sdk.attrib.get(android + "minSdkVersion") == min_sdk and sdk.attrib.get(android + "targetSdkVersion") == target_sdk, "Unexpected SDK versions"
 app = root.find("application")
 assert app is not None and app.attrib.get(android + "debuggable", "false") == "false", "Release is debuggable"
 permissions = sorted({
@@ -227,7 +230,8 @@ PY
 						bad "permisos inesperados en el AAB: ${PERMS:-ninguno}"
 					fi
 				else
-					bad "no se pudo decodificar el manifiesto del AAB para validar permisos"
+					ERR_MSG="$(tail -1 "$TMP/manifest_err.txt" 2>/dev/null || true)"
+					bad "manifiesto del AAB inválido: ${ERR_MSG:-error al decodificar}"
 				fi
 				# Pantallas grandes: Play avisa si la actividad bloquea la orientación o el redimensionado
 				if LOCKS="$(python3 - "$MANIFEST_XML" <<'PY'
@@ -359,7 +363,7 @@ if [ -n "$APK" ] && [ -f "$APK" ]; then
 
 		# El APK comparte la configuración de Gradle con el paquete de Play: si aquí las
 		# librerías van sin comprimir, Play generará sus APK igual y alineados a 16 KB.
-		APK_SO="$(grep -oE "^ +[0-9]+ +[0-9-]+ +[0-9:]+ +lib/arm64-v8a/[^ ]+\.so" <<<"$(unzip -l "$APK" 2>/dev/null || true)" | awk '{ print $NF }' | sort -u || true)"
+		APK_SO="$(unzip -Z1 "$APK" 2>/dev/null | grep -E '^lib/arm64-v8a/[^/]+\.so$' | sort -u || true)"
 		if [ -z "$APK_SO" ]; then
 			echo "  [AVISO] el APK no lista librerías arm64: no se pudo comprobar su empaquetado"
 		else

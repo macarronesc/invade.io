@@ -26,7 +26,7 @@ const t = es ? {
 ---
 <SiteLayout title={t.title} description={t.description} lang={lang} page="play/">
   <div class="container">
-    <header class="page-intro"><p class="eyebrow">{t.label}</p><h1>{t.title}</h1><p class="lead">{t.intro}</p></header>
+    <header class="page-intro"><p class="eyebrow">{t.label}</p><h1>{t.title}</h1><p class="lead">{t.intro}</p><div class="button-row"><a class="button" href={href('play/game/')}>{t.cards[0][3]}</a></div></header>
     <section class="platform-grid" aria-label={es ? 'Cómo jugar' : 'Ways to play'}>{t.cards.map(([tag, title, body, label, url, note], index) => <article class:list={['card', { 'primary-card': index === 0 }]}><span class="mode-tag">{tag}</span><h2 class="platform-title">{title}</h2><p>{body}</p><div class="button-row"><a class:list={['button', { secondary: index !== 0 }]} href={url}>{label} <span aria-hidden="true">↗</span></a></div><p class="fine-print">{note}</p></article>)}</section>
   </div>
 </SiteLayout>

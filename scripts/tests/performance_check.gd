@@ -10,8 +10,7 @@ func _ready() -> void:
 	GameManager.sound_muted = true
 	GameManager.music_muted = true
 	AudioManager.stop_music()
-	for task in AudioManager._music_tasks.values():
-		WorkerThreadPool.wait_for_task_completion(task)
+	AudioManager.wait_for_music_tasks()
 	var output := "user://performance"
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--out="):

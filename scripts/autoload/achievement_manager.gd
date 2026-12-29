@@ -15,8 +15,18 @@ func _ready() -> void:
 	EventBus.troops_dispatched.connect(_on_troops_dispatched)
 	EventBus.troops_retreated.connect(_on_troops_retreated)
 	EventBus.player_assault.connect(_on_player_assault)
-	EventBus.upgrade_purchased.connect(check_all.unbind(2))
-	EventBus.daily_reward_claimed.connect(check_all.unbind(2))
+	EventBus.upgrade_purchased.connect(_on_upgrade_purchased)
+	EventBus.daily_reward_claimed.connect(_on_daily_reward_claimed)
+
+func _on_upgrade_purchased(_id: String, _level: int) -> void:
+	check_all("max_upgrade_level")
+
+func _on_daily_reward_claimed(_streak: int, _reward: int) -> void:
+	check_all("daily_streak")
+
+func _is_active_battle() -> bool:
+	var scene := get_tree().current_scene if is_inside_tree() else null
+	return scene is BattleController and not scene.is_game_over
 
 ## Valor actual de la estadística de un logro (guardada o derivada del progreso)
 func get_stat(stat: String) -> int:
@@ -51,7 +61,9 @@ func get_progress(achievement: Dictionary) -> float:
 
 ## Desbloquea los logros cumplidos; devuelve los ids recién desbloqueados
 func check_all(only_stat: String = "") -> Array[String]:
-	GameManager.begin_save_batch()
+	var defer_save := _is_active_battle()
+	if not defer_save:
+		GameManager.begin_save_batch()
 	var unlocked: Array[String] = []
 	var values := {}
 	for a in AchievementDatabase.get_all():
@@ -63,10 +75,11 @@ func check_all(only_stat: String = "") -> Array[String]:
 		if not values.has(stat):
 			values[stat] = get_stat(stat)
 		if values[stat] >= a["goal"]:
-			GameManager.unlock_achievement(a["id"])
+			GameManager.unlock_achievement(a["id"], defer_save)
 			unlocked.append(a["id"])
 			EventBus.achievement_unlocked.emit(a["id"])
-	GameManager.end_save_batch()
+	if not defer_save:
+		GameManager.end_save_batch()
 	return unlocked
 
 func _on_battle_started(_level_id: String) -> void:

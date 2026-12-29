@@ -352,8 +352,11 @@ static func region_name(region: Dictionary) -> String:
 
 static func region_subtitle(region: Dictionary) -> String:
 	if region.get("season", 1) > 1:
-		return LocaleStrings.text("inv_level_name") % [GeoDatabase.city_name(GeoDatabase.get_city(str(region["cities"][1]))),
-			GeoDatabase.city_name(GeoDatabase.get_city(str(region["cities"][2])))]
+		var cities: Array = region.get("cities", [])
+		if cities.size() >= 3:
+			return LocaleStrings.text("inv_level_name") % [GeoDatabase.city_name(GeoDatabase.get_city(str(cities[1]))),
+				GeoDatabase.city_name(GeoDatabase.get_city(str(cities[2])))]
+		return ""
 	return LocaleStrings.text("invregion_%s_subtitle" % region["id"])
 
 ## Threat of a front: tiers 1-5 keep the original 0..1 scale, later tiers keep growing
@@ -371,8 +374,11 @@ static func parse_level(level_id_value: String) -> Dictionary:
 	if split <= PREFIX.length():
 		return {}
 	var region_id := level_id_value.substr(PREFIX.length(), split - PREFIX.length())
-	var step := int(level_id_value.substr(split + 1))
-	if step < 1 or step > FRONTS:
+	var digits := level_id_value.substr(split + 1)
+	if not digits.is_valid_int():
+		return {}
+	var step := int(digits)
+	if str(step) != digits or step < 1 or step > FRONTS:
 		return {}
 	var region := get_region(region_id)
 	if region.is_empty():

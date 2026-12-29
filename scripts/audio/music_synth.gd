@@ -121,27 +121,49 @@ static func render(spec: Dictionary) -> PackedFloat32Array:
 	var beat: float = 60.0 / spec["bpm"]
 	var chord_len: float = spec["beats_per_chord"] * beat
 
+	var arp_cache: Dictionary = {}
+	var bass_step: float = spec["bass_step"] * beat
+	var bass_dur := minf(bass_step, 0.6)
+	var bass_frames := int(bass_dur * MIX_RATE)
+	var arp_step: float = spec["arp_step"] * beat
+	var arp_dur := arp_step * 1.6
+	var arp_frames := int(arp_dur * MIX_RATE)
+
 	for c in spec["chords"].size():
 		var chord: Array = spec["chords"][c]
 		var t0: float = c * chord_len
 		# 1. Colchón: el acorde sostenido con ataque y cola lentos
-		for note in chord:
-			_add_tone(buf, t0, chord_len + 0.9, midi_to_freq(note), 0.055, 0.45, 0.9, 0.0, 0.3)
-		# 2. Bajo: la fundamental dos octavas abajo, pulsada
-		var step: float = spec["bass_step"] * beat
+		var pad_freqs: Array[float] = []
+		pad_freqs.resize(chord.size())
+		for i in chord.size():
+			pad_freqs[i] = midi_to_freq(chord[i])
+		_add_chord_pad(buf, t0, chord_len + 0.9, pad_freqs, 0.055, 0.45, 0.9, 0.3)
+		# 2. Bajo: la fundamental dos octavas abajo, pulsada (una muestra por acorde)
+		var bass_buf := PackedFloat32Array()
+		if bass_frames > 0:
+			bass_buf.resize(bass_frames)
+			_add_tone(bass_buf, 0.0, bass_dur, midi_to_freq(chord[0] - 24), 0.16, 0.01, 0.15, 3.5, 0.35)
 		var t := 0.0
 		while t < chord_len - 0.001:
-			_add_tone(buf, t0 + t, minf(step, 0.6), midi_to_freq(chord[0] - 24), 0.16, 0.01, 0.15, 3.5, 0.35)
-			t += step
+			_mix_buf(buf, bass_buf, t0 + t)
+			t += bass_step
 		# 3. Arpegio: recorre las notas del acorde una octava arriba, con variaciones deterministas
-		var arp_step: float = spec["arp_step"] * beat
 		var k := 0
 		t = 0.0
 		while t < chord_len - 0.001:
 			var note: int = chord[k % chord.size()] + 12
 			if rng.randf() < 0.2:
 				note += 12
-			_add_tone(buf, t0 + t, arp_step * 1.6, midi_to_freq(note), 0.035, 0.005, 0.1, 7.0, 0.1)
+			if arp_frames > 0:
+				var arp_buf: PackedFloat32Array
+				if arp_cache.has(note):
+					arp_buf = arp_cache[note]
+				else:
+					arp_buf = PackedFloat32Array()
+					arp_buf.resize(arp_frames)
+					_add_tone(arp_buf, 0.0, arp_dur, midi_to_freq(note), 0.035, 0.005, 0.1, 7.0, 0.1)
+					arp_cache[note] = arp_buf
+				_mix_buf(buf, arp_buf, t0 + t)
 			k += 1
 			t += arp_step
 		# 4. Percusión suave: bombo en las partes fuertes y hi-hat en los contratiempos
@@ -154,23 +176,208 @@ static func render(spec: Dictionary) -> PackedFloat32Array:
 	_normalize(buf)
 	return buf
 
+## Mezcla `src` de forma circular en `dst` a partir de `start` (segundos) sin ramas por muestra.
+static func _mix_buf(dst: PackedFloat32Array, src: PackedFloat32Array, start: float) -> void:
+	var n := dst.size()
+	var total := src.size()
+	if n <= 0 or total <= 0:
+		return
+	var idx := int(start * MIX_RATE) % n
+	var pos := 0
+	while pos < total:
+		var count := mini(total - pos, n - idx)
+		for _i in count:
+			dst[idx] += src[pos]
+			idx += 1
+			pos += 1
+		if idx >= n:
+			idx = 0
+
+## Suma un acorde sostenido (sin `decay`) compartiendo envolvente y acceso al búfer entre voces.
+static func _add_chord_pad(buf: PackedFloat32Array, start: float, duration: float, freqs: Array[float],
+		volume: float, attack: float, release: float, harmonic: float) -> void:
+	var n := buf.size()
+	var frames := int(duration * MIX_RATE)
+	var voices := freqs.size()
+	if n <= 0 or frames <= 0 or voices == 0:
+		return
+	var attack_frames := maxf(1.0, attack * MIX_RATE)
+	var release_frames := maxf(1.0, release * MIX_RATE)
+	var attack_end := mini(frames, int(ceil(attack_frames)))
+	var release_start := maxi(0, frames - int(floor(release_frames)))
+	if attack_end > release_start or (voices != 3 and voices != 4):
+		for freq in freqs:
+			_add_tone(buf, start, duration, freq, volume, attack, release, 0.0, harmonic)
+		return
+	var idx := int(start * MIX_RATE) % n
+	var h2 := 2.0 * harmonic
+	var a_step := volume / attack_frames
+	var r_step := volume / release_frames
+	var inc0 := TAU * freqs[0] / MIX_RATE
+	var inc1 := TAU * freqs[1] / MIX_RATE
+	var inc2 := TAU * freqs[2] / MIX_RATE
+	var ds0 := sin(inc0)
+	var dc0 := cos(inc0)
+	var ds1 := sin(inc1)
+	var dc1 := cos(inc1)
+	var ds2 := sin(inc2)
+	var dc2 := cos(inc2)
+	var s0 := 0.0
+	var c0 := 1.0
+	var s1 := 0.0
+	var c1 := 1.0
+	var s2 := 0.0
+	var c2 := 1.0
+	var ds3 := 0.0
+	var dc3 := 1.0
+	var s3 := 0.0
+	var c3 := 1.0
+	if voices == 4:
+		var inc3 := TAU * freqs[3] / MIX_RATE
+		ds3 = sin(inc3)
+		dc3 = cos(inc3)
+	var pos := 0
+	for phase in 3:
+		var seg_end := attack_end if phase == 0 else (release_start if phase == 1 else frames)
+		var env_step := a_step if phase == 0 else (0.0 if phase == 1 else -r_step)
+		while pos < seg_end:
+			var count := mini(seg_end - pos, n - idx)
+			var env := pos * a_step if phase == 0 else (volume if phase == 1 else (frames - pos) * r_step)
+			if voices == 3:
+				for _i in count:
+					buf[idx] += (s0 * (1.0 + h2 * c0) + s1 * (1.0 + h2 * c1) + s2 * (1.0 + h2 * c2)) * env
+					env += env_step
+					var ns0 := s0 * dc0 + c0 * ds0
+					c0 = c0 * dc0 - s0 * ds0
+					s0 = ns0
+					var ns1 := s1 * dc1 + c1 * ds1
+					c1 = c1 * dc1 - s1 * ds1
+					s1 = ns1
+					var ns2 := s2 * dc2 + c2 * ds2
+					c2 = c2 * dc2 - s2 * ds2
+					s2 = ns2
+					idx += 1
+			else:
+				for _i in count:
+					buf[idx] += (s0 * (1.0 + h2 * c0) + s1 * (1.0 + h2 * c1) + s2 * (1.0 + h2 * c2) + s3 * (1.0 + h2 * c3)) * env
+					env += env_step
+					var ns0 := s0 * dc0 + c0 * ds0
+					c0 = c0 * dc0 - s0 * ds0
+					s0 = ns0
+					var ns1 := s1 * dc1 + c1 * ds1
+					c1 = c1 * dc1 - s1 * ds1
+					s1 = ns1
+					var ns2 := s2 * dc2 + c2 * ds2
+					c2 = c2 * dc2 - s2 * ds2
+					s2 = ns2
+					var ns3 := s3 * dc3 + c3 * ds3
+					c3 = c3 * dc3 - s3 * ds3
+					s3 = ns3
+					idx += 1
+			pos += count
+			if idx >= n:
+				idx = 0
+
 ## Nota sinusoidal con 2º armónico. `decay` > 0 añade caída exponencial (pulsos); 0 = sostenida.
 static func _add_tone(buf: PackedFloat32Array, start: float, duration: float, freq: float, volume: float,
 		attack: float, release: float, decay: float, harmonic: float) -> void:
 	var n := buf.size()
 	var frames := int(duration * MIX_RATE)
-	var first := int(start * MIX_RATE)
+	if n <= 0 or frames <= 0:
+		return
+	var idx := int(start * MIX_RATE) % n
 	var inc := TAU * freq / MIX_RATE
+	# Rotation oscillator eliminates per-sample sin()/cos(); float64 drift stays far below 16-bit PCM precision.
+	var ds := sin(inc)
+	var dc := cos(inc)
+	var s := 0.0
+	var c := 1.0
+	var h2 := 2.0 * harmonic
 	var attack_frames := maxf(1.0, attack * MIX_RATE)
 	var release_frames := maxf(1.0, release * MIX_RATE)
-	var phase := 0.0
+	var inv_attack := 1.0 / attack_frames
+	var inv_release := 1.0 / release_frames
+	var attack_end := mini(frames, int(ceil(attack_frames)))
+	var release_start := maxi(0, frames - int(floor(release_frames)))
+	var has_decay := decay > 0.0
+	var decay_step := exp(-decay / MIX_RATE) if has_decay else 1.0
+	var amp := volume
+	if attack_end <= release_start and not has_decay:
+		var a_step := volume * inv_attack
+		var r_step := volume * inv_release
+		var env := 0.0
+		for i in attack_end:
+			buf[idx] += s * (1.0 + h2 * c) * env
+			env += a_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		for i in range(attack_end, release_start):
+			buf[idx] += s * (1.0 + h2 * c) * volume
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		env = (frames - release_start) * r_step
+		for i in range(release_start, frames):
+			buf[idx] += s * (1.0 + h2 * c) * env
+			env -= r_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		return
+	if attack_end <= release_start:
+		var env := 0.0
+		for i in attack_end:
+			buf[idx] += s * (1.0 + h2 * c) * amp * env
+			amp *= decay_step
+			env += inv_attack
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		for i in range(attack_end, release_start):
+			buf[idx] += s * (1.0 + h2 * c) * amp
+			amp *= decay_step
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		env = (frames - release_start) * inv_release
+		for i in range(release_start, frames):
+			buf[idx] += s * (1.0 + h2 * c) * amp * env
+			amp *= decay_step
+			env -= inv_release
+			var next_s := s * dc + c * ds
+			c = c * dc - s * ds
+			s = next_s
+			idx += 1
+			if idx >= n:
+				idx = 0
+		return
 	for i in frames:
-		var env := minf(1.0, i / attack_frames) * minf(1.0, (frames - i) / release_frames)
-		if decay > 0.0:
-			env *= exp(-decay * i / MIX_RATE)
-		var idx := (first + i) % n
-		buf[idx] += (sin(phase) + sin(phase * 2.0) * harmonic) * volume * env
-		phase += inc
+		var env := minf(1.0, i * inv_attack) * minf(1.0, (frames - i) * inv_release)
+		buf[idx] += s * (1.0 + h2 * c) * amp * env
+		if has_decay:
+			amp *= decay_step
+		var next_s := s * dc + c * ds
+		c = c * dc - s * ds
+		s = next_s
+		idx += 1
+		if idx >= n:
+			idx = 0
 
 static func _add_kick(buf: PackedFloat32Array, start: float) -> void:
 	var n := buf.size()

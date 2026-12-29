@@ -54,8 +54,10 @@ static func is_hidden(a: Dictionary) -> bool:
 static func get_all() -> Array[Dictionary]:
 	return ACHIEVEMENTS
 
+static var _by_id: Dictionary = {}
+
 static func get_by_id(id: String) -> Dictionary:
-	for a in ACHIEVEMENTS:
-		if a["id"] == id:
-			return a
-	return {}
+	if _by_id.is_empty():
+		for a in ACHIEVEMENTS:
+			_by_id[a["id"]] = a
+	return _by_id.get(id, {})

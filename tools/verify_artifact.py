@@ -42,6 +42,9 @@ def resource_path(name):
     parts = pathlib.PurePosixPath(name).parts
     if name.startswith("/") or ".." in parts:
         raise ValueError("Unsafe archive path")
+    # Strip IPA Payload/<App>.app/ prefix so nested dev resources cannot hide inside app bundles.
+    if len(parts) >= 3 and parts[0] == "Payload" and parts[1].endswith(".app"):
+        name = "/".join(parts[2:])
     # Strip one container prefix (AAB module, asset pack) while keeping the game
     # root visible so development-only folders cannot hide behind it.
     if "/" in name and not name.startswith("assets/"):
@@ -66,7 +69,9 @@ def check_entries(entries, require_notices=True):
         path = resource_path(name)
         if sensitive_path(name) or sensitive_content(data):
             raise ValueError("Sensitive file/material in artifact: " + name)
-        if path == ".tmp" or path.startswith(("build/", "tools/", "docs/", "website/", ".git/", ".github/", "scripts/tests/", "scenes/tests/")):
+        path_parts = pathlib.PurePosixPath(path).parts
+        if (path == ".tmp" or ".git" in path_parts or ".github" in path_parts
+                or path.startswith(("build/", "tools/", "docs/", "website/", ".git/", ".github/", "scripts/tests/", "scenes/tests/"))):
             raise ValueError("Development resource in artifact: " + name)
         if path == NOTICES or name == NOTICES:
             notices = (b"Apache License" in data and b"Copyright (c) 2025 Aptabase" in data

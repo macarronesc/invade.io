@@ -280,8 +280,7 @@ func _process(delta: float) -> void:
 		route_container.queue_redraw()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventScreenDrag or (event is InputEventScreenTouch and event.pressed) \
-			or (event is InputEventMouseButton and event.pressed) or (event is InputEventKey and event.pressed):
+	if UIThemeHelper.is_wake_input(event):
 		_wake_animation()
 
 func _wake_animation() -> void:
@@ -398,10 +397,13 @@ func _build_level_node(level_id: String, index: int) -> Control:
 
 func refresh_appearance() -> void:
 	var selection := selected_level_id
+	var saved_scroll := _side.scroll_vertical if is_instance_valid(_side) else 0
 	UIThemeHelper.clear(self)
 	_build()
 	_refresh_display()
-	_select_level(selection)
+	_select_level(selection, true)
+	if is_instance_valid(_side):
+		_side.set_deferred("scroll_vertical", saved_scroll)
 
 ## Coloca cada nivel sobre su región real del continente y dibuja la silueta detrás
 func _apply_continent_layout(continent_id: String, color: Color) -> void:
@@ -417,8 +419,9 @@ static func _build_continent_layout(continent_id: String) -> Dictionary:
 		per_level.append(LevelDatabase.get_level_lonlats(level_id))
 	return LevelGenerator.overview_layout(per_level, SILHOUETTE_RECT, SILHOUETTE_CLIP, NODE_RECT, NODE_MIN_DISTANCE)
 
-func _select_level(level_id: String) -> void:
-	AudioManager.play_click()
+func _select_level(level_id: String, silent: bool = false) -> void:
+	if not silent:
+		AudioManager.play_click()
 	selected_level_id = level_id
 	_update_briefing_card()
 
@@ -509,9 +512,7 @@ func _draw_route() -> void:
 			route_container.draw_dashed_line(p1, p2, UIThemeHelper.colors.line, 3.0, 12.0)
 	var selected := level_ids.find(selected_level_id)
 	if selected >= 0:
-		var r := NODE_SIZE * 0.5 + 14.0 + sin(pulse_time) * 3.0
-		route_container.draw_circle(_node_positions[selected], r, Color(UIThemeHelper.colors.gold, 0.14))
-		route_container.draw_arc(_node_positions[selected], r, 0, TAU, 48, UIThemeHelper.colors.gold, 4.0, true)
+		UIThemeHelper.draw_selection_ring(route_container, _node_positions[selected], NODE_SIZE * 0.5 + 14.0, pulse_time)
 
 func _on_prev_continent() -> void:
 	_change_continent(-1)

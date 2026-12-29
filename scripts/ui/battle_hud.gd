@@ -106,6 +106,7 @@ var _result: Dictionary = {}
 var _xp_tween: Tween
 var _reward_to_equip := ""
 var _opening_grace := 0.0
+var _leaving := false
 
 func _notification(what: int) -> void:
 	match what:
@@ -563,7 +564,8 @@ func _open_settings() -> void:
 		if is_instance_valid(battle_controller):
 			_on_battle_started(battle_controller.level_id)
 			for base in battle_controller.bases:
-				base.base_name = GeoDatabase.city_name(GeoDatabase.get_city(base.city_key))
+				if GeoDatabase.has_city(base.city_key):
+					base.base_name = GeoDatabase.city_name(GeoDatabase.get_city(base.city_key))
 				if base.label_name:
 					base.label_name.text = base.base_name
 				base.refresh_accessible_labels()
@@ -584,6 +586,10 @@ func _open_share() -> void:
 	var back := UIThemeHelper.button(LocaleStrings.text("back"), "GhostButton")
 	back.pressed.connect(_utility_panel.queue_free)
 	confirm.get_parent().add_child(back)
+	confirm.focus_next = confirm.get_path_to(back)
+	confirm.focus_previous = confirm.get_path_to(back)
+	back.focus_next = back.get_path_to(confirm)
+	back.focus_previous = back.get_path_to(confirm)
 
 func _fit_panels() -> void:
 	for panel in [victory_panel, defeat_panel, pause_panel]:
@@ -665,13 +671,13 @@ func _update_objective() -> void:
 		objective_label.add_theme_color_override("font_color", color)
 
 func _process(delta: float) -> void:
-	if battle_controller:
-		_dominance_timer -= delta
-		if _dominance_timer <= 0.0:
-			_dominance_timer = DOMINANCE_UPDATE_INTERVAL
-			_update_dominance_bar()
-			_update_objective()
+	if is_instance_valid(battle_controller) and not get_tree().paused:
 		if not battle_controller.is_game_over:
+			_dominance_timer -= delta
+			if _dominance_timer <= 0.0:
+				_dominance_timer = DOMINANCE_UPDATE_INTERVAL
+				_update_dominance_bar()
+				_update_objective()
 			_update_target_time()
 	_update_confetti(delta)
 
@@ -718,6 +724,7 @@ func _update_confetti(delta: float) -> void:
 	if confetti_pieces.is_empty():
 		return
 	var unscaled_dt = delta / maxf(Engine.time_scale, 0.01)
+	var max_y := maxf(900.0, confetti_overlay.size.y + 40.0)
 	for i in range(confetti_pieces.size() - 1, -1, -1):
 		var p = confetti_pieces[i]
 		p["vel"].y += 580.0 * unscaled_dt
@@ -725,7 +732,7 @@ func _update_confetti(delta: float) -> void:
 		p["rot"] += p["rot_speed"] * unscaled_dt
 		p["wobble"] += p["wobble_speed"] * unscaled_dt
 		p["alpha"] = maxf(0.0, p["alpha"] - unscaled_dt * 0.5)
-		if p["alpha"] <= 0.0 or p["pos"].y > 900.0:
+		if p["alpha"] <= 0.0 or p["pos"].y > max_y:
 			confetti_pieces.remove_at(i)
 	confetti_overlay.queue_redraw()
 
@@ -876,12 +883,14 @@ func _show_progress(stats: Dictionary) -> void:
 		unlocks.append(LocaleStrings.text("rank_up") % PlayerRank.title(level))
 		for item in CosmeticsDatabase.rank_rewards(level):
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(item))
-			_reward_to_equip = item["id"]
+			if not GameManager.cosmetics_equipped.values().has(item["id"]):
+				_reward_to_equip = item["id"]
 	if stats.get("new_continent", false):
 		var reward := CosmeticsDatabase.continent_reward(LevelDatabase.get_continent_of(str(stats.get("level_id", ""))))
 		if not reward.is_empty():
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(reward))
-			_reward_to_equip = reward["id"]
+			if not GameManager.cosmetics_equipped.values().has(reward["id"]):
+				_reward_to_equip = reward["id"]
 	if str(stats.get("invasions_unlocked", "")) != "":
 		unlocks.append(LocaleStrings.text("invasions_unlocked") % LevelDatabase.continent_name(str(stats["invasions_unlocked"])))
 		InvasionPage.last_continent = str(stats["invasions_unlocked"])
@@ -895,7 +904,8 @@ func _show_progress(stats: Dictionary) -> void:
 		var invasion_reward := CosmeticsDatabase.get_by_id(str(stats["continent_reward"]))
 		if not invasion_reward.is_empty():
 			unlocks.append(LocaleStrings.text("unlocked") % CosmeticsDatabase.item_name(invasion_reward))
-			_reward_to_equip = invasion_reward["id"]
+			if not GameManager.cosmetics_equipped.values().has(invasion_reward["id"]):
+				_reward_to_equip = invasion_reward["id"]
 	unlock_label.text = "\n".join(unlocks)
 	unlock_label.visible = not unlocks.is_empty()
 	_refresh_next_goal()
@@ -922,20 +932,12 @@ func _refresh_next_goal() -> void:
 func _on_result_action() -> void:
 	if GameManager.can_suggest_combat_upgrade() and not _result.get("is_daily_challenge", false):
 		if is_instance_valid(battle_controller):
-			if _result.get("is_conquest", false):
-				GameManager.play_conquest(GameManager.conquest_next)
-			elif _result.get("is_invasion", false):
-				var next_invasion := GameManager.next_invasion_level(battle_controller.level_id)
-				if next_invasion != "":
-					GameManager.play_level(next_invasion)
-			elif _result.get("is_ascension", false):
-				var next_ascension := GameManager.next_ascension_level(battle_controller.level_id)
-				if next_ascension != "":
-					GameManager.play_level(next_ascension)
-			else:
-				var next := GameManager.get_next_level(battle_controller.level_id)
-				if next != "":
-					GameManager.play_level(next)
+			var next_id := GameManager.next_level_for(battle_controller.level_id)
+			if next_id != "":
+				if _result.get("is_conquest", false):
+					GameManager.play_conquest(GameManager.conquest_next)
+				else:
+					GameManager.play_level(next_id)
 		_on_upgrade_pressed()
 
 func _on_equip_reward() -> void:
@@ -1042,6 +1044,8 @@ func _on_back_requested() -> void:
 	if is_instance_valid(_accessible_panel):
 		_close_accessible_controls()
 	elif is_instance_valid(_utility_panel):
+		if _utility_panel is SettingsPanel:
+			return # SettingsPanel manages its own Android back stack (help/licenses/confirm).
 		if _utility_panel.has_method("_close"):
 			_utility_panel._close()
 		else:
@@ -1115,11 +1119,15 @@ func _close_tip_card() -> void:
 		cb.call()
 
 func _leave_battle(scene_path: String = "") -> void:
+	if _leaving:
+		return
+	_leaving = true
 	AudioManager.play_click()
 	GameManager.save_game()
 	_cleanup_time_scale()
 	get_tree().paused = false
-	get_tree().scene_changed.connect(Toasts.flush, CONNECT_ONE_SHOT)
+	if not get_tree().scene_changed.is_connected(Toasts.flush):
+		get_tree().scene_changed.connect(Toasts.flush, CONNECT_ONE_SHOT)
 	if scene_path == "":
 		get_tree().reload_current_scene()
 	else:
@@ -1129,42 +1137,27 @@ func _on_retry_pressed() -> void:
 	_leave_battle()
 
 func _on_next_level_pressed() -> void:
-	if LevelDatabase.mode_of(battle_controller.level_id) == "invasion":
-		var next_invasion := GameManager.next_invasion_level(battle_controller.level_id)
-		if next_invasion == "":
-			_on_map_pressed()
-			return
-		GameManager.play_level(next_invasion)
-		_leave_battle()
-		return
-	if LevelDatabase.mode_of(battle_controller.level_id) == "conquest":
-		GameManager.play_conquest(LevelGenerator.conquest_index(battle_controller.level_id) + 1)
-		_leave_battle()
-		return
-	if LevelDatabase.mode_of(battle_controller.level_id) == "ascension":
-		var next_ascension := GameManager.next_ascension_level(battle_controller.level_id)
-		if next_ascension == "":
-			_on_map_pressed()
-			return
-		GameManager.play_level(next_ascension)
-		_leave_battle()
-		return
-	var next_id = GameManager.get_next_level(battle_controller.level_id)
+	var next_id := GameManager.next_level_for(battle_controller.level_id)
 	if next_id == "":
 		_on_map_pressed()
 		return
-	GameManager.play_level(next_id)
+	if LevelDatabase.mode_of(battle_controller.level_id) == "conquest":
+		GameManager.play_conquest(LevelGenerator.conquest_index(next_id))
+	else:
+		GameManager.play_level(next_id)
 	_leave_battle()
 
 ## Sección del menú a la que se vuelve: diario a Retos, invasión a Invasiones, resto a Jugar
 func exit_tab() -> String:
 	if not is_instance_valid(battle_controller):
 		return "play"
-	if LevelDatabase.mode_of(battle_controller.level_id) == "daily":
-		return "challenges"
-	if LevelDatabase.mode_of(battle_controller.level_id) == "invasion":
-		return "invasion"
-	return "play"
+	match LevelDatabase.mode_of(battle_controller.level_id):
+		"daily":
+			return "challenges"
+		"invasion":
+			return "invasion"
+		_:
+			return "play"
 
 func _on_map_pressed() -> void:
 	MainMenuUI.next_tab = exit_tab()

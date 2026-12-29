@@ -7,6 +7,8 @@ class_name GeoSilhouette
 var _outlines: Array[PackedVector2Array] = []
 var _fills: Array[FilledPolygon] = []
 var _borders: Array[PackedVector2Array] = []
+var _border_stroke: FilledPolygon = null
+var _coast_stroke: FilledPolygon = null
 var _color: Color = Color.WHITE
 
 func _ready() -> void:
@@ -26,6 +28,12 @@ func set_geography(geo: Dictionary, color: Color) -> void:
 		geo["outlines"] = outlines
 	_outlines = geo["outlines"]
 	_borders.assign(geo.get("borders", []))
+	if not geo.has("border_stroke_12"):
+		geo["border_stroke_12"] = FilledPolygon.build_stroke_batch(_borders, 1.2)
+	_border_stroke = geo["border_stroke_12"]
+	if not geo.has("coast_stroke_20"):
+		geo["coast_stroke_20"] = FilledPolygon.build_stroke_batch(_outlines, 2.0)
+	_coast_stroke = geo["coast_stroke_20"]
 	_color = color
 	queue_redraw()
 
@@ -34,7 +42,7 @@ func _draw() -> void:
 	var coast := Color(_color.lightened(0.2), 0.35)
 	for f in _fills:
 		f.draw(self, fill)
-	for line in _borders:
-		draw_polyline(line, Color(1, 1, 1, 0.05), 1.2, true)
-	for outline in _outlines:
-		draw_polyline(outline, coast, 2.0, true)
+	if _border_stroke != null:
+		_border_stroke.draw(self, Color(1, 1, 1, 0.05))
+	if _coast_stroke != null:
+		_coast_stroke.draw(self, coast)

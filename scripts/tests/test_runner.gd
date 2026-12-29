@@ -72,6 +72,19 @@ class PickerHarness extends "res://scripts/ui/settings_panel.gd":
 	func _show_result(error: Error) -> void:
 		results.append(error)
 
+class ErrorSpy extends Logger:
+	var _mutex := Mutex.new()
+	var errors: Array[String] = []
+	func _log_error(_function: String, _file: String, _line: int, code: String, rationale: String, _editor_notify: bool, _error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		_mutex.lock()
+		errors.append(code if rationale.is_empty() else "%s: %s" % [code, rationale])
+		_mutex.unlock()
+	func snapshot() -> Array[String]:
+		_mutex.lock()
+		var copy := errors.duplicate()
+		_mutex.unlock()
+		return copy
+
 ## TestRunner: Suite de pruebas de validación automatizada de mecánicas State.io
 
 var total_tests: int = 0
@@ -160,6 +173,8 @@ func _ready() -> void:
 		test_threat_curve()
 		test_language_system()
 		await test_locale_ui_fit()
+		test_phase0_regressions()
+		await test_modal_focus_freed_capture()
 	else:
 		await run_all_tests()
 	await test_aptabase_http_delivery()
@@ -387,6 +402,12 @@ func run_all_tests() -> void:
 	test_campaign_balance_and_rewards()
 	test_telemetry_schema_and_privacy()
 	test_candidate_telemetry_is_tagged()
+	test_phase0_regressions()
+	test_phase1_regressions()
+	test_phase2_regressions()
+	test_phase3_regressions()
+	await test_modal_focus_freed_capture()
+	test_combat_resolver_fast_paths()
 
 func test_optimization_caches() -> void:
 	var saved := GameManager.save_data().duplicate(true)
@@ -930,13 +951,13 @@ func test_mobile_experience() -> void:
 	assert_equals(presets.load("res://export_presets.cfg"), OK, "Los presets móviles se pueden leer")
 	assert_true(presets.get_value("preset.1.options", "permissions/vibrate", false), "Android exporta el permiso de vibración sin pedir permisos de usuario")
 	assert_true(presets.get_value("preset.0.options", "plugins/BackupFilePicker", false), "iOS habilita el selector nativo de copias")
-	var app_version := str(ProjectSettings.get_setting("application/config/version", "1.0.0"))
-	assert_equals(app_version, "1.0.0", "La versión del proyecto avanza a 1.0.0")
+	var app_version := str(ProjectSettings.get_setting("application/config/version", "1.1.0"))
+	assert_equals(app_version, "1.1.0", "La versión del proyecto avanza a 1.1.0")
 	assert_equals(presets.get_value("preset.0.options", "application/short_version", ""),
 		app_version, "La versión de iOS coincide con la versión reportada por analítica")
 	for preset in ["preset.1.options", "preset.2.options"]:
 		assert_equals(presets.get_value(preset, "version/name", ""), app_version, "El nombre de versión Android coincide: " + preset)
-		assert_equals(presets.get_value(preset, "version/code", 0), 9, "Android usa el siguiente versionCode: " + preset)
+		assert_equals(presets.get_value(preset, "version/code", 0), 10, "Android usa el siguiente versionCode: " + preset)
 	assert_equals(presets.get_value("preset.3", "name", ""), "iOS Diagnostics", "Existe un preset de diagnóstico iOS separado de Release")
 	assert_true(not presets.get_value("preset.3.options", "plugins/BackupFilePicker", true), "La IPA de diagnóstico evita enlazar el selector nativo de copias")
 	var picker_plugin := ConfigFile.new()
@@ -3909,6 +3930,75 @@ func test_procedural_music() -> void:
 	var ms = Time.get_ticks_msec() - t0
 	assert_true(ms < 8000, "La pista de batalla se sintetiza en %d ms (en segundo plano)" % ms)
 
+	# 2b. Precisión numérica del oscilador de rotación en las tres rutas de envolvente (incluyendo cruce de bucle)
+	for case in [
+		{"name": "sostenida con vuelta", "start": 0.9, "dur": 0.4, "freq": 440.0, "vol": 0.2, "a": 0.05, "r": 0.08, "d": 0.0, "h": 0.3},
+		{"name": "con caída exponencial", "start": 0.1, "dur": 0.5, "freq": 110.0, "vol": 0.16, "a": 0.01, "r": 0.15, "d": 3.5, "h": 0.35},
+		{"name": "envolvente solapada", "start": 0.2, "dur": 0.08, "freq": 660.0, "vol": 0.1, "a": 0.06, "r": 0.06, "d": 7.0, "h": 0.1},
+	]:
+		var start := float(case["start"])
+		var dur := float(case["dur"])
+		var freq := float(case["freq"])
+		var vol := float(case["vol"])
+		var attack := float(case["a"])
+		var release := float(case["r"])
+		var decay := float(case["d"])
+		var harmonic := float(case["h"])
+		var actual := PackedFloat32Array()
+		actual.resize(MusicSynth.MIX_RATE)
+		MusicSynth._add_tone(actual, start, dur, freq, vol, attack, release, decay, harmonic)
+		var expected := PackedFloat32Array()
+		expected.resize(MusicSynth.MIX_RATE)
+		var frames := int(dur * MusicSynth.MIX_RATE)
+		var idx := int(start * MusicSynth.MIX_RATE) % expected.size()
+		var inc := TAU * freq / MusicSynth.MIX_RATE
+		var inv_a := 1.0 / maxf(1.0, attack * MusicSynth.MIX_RATE)
+		var inv_r := 1.0 / maxf(1.0, release * MusicSynth.MIX_RATE)
+		var decay_env := 1.0
+		var decay_step := exp(-decay / MusicSynth.MIX_RATE) if decay > 0.0 else 1.0
+		for i in frames:
+			var env := minf(1.0, i * inv_a) * minf(1.0, (frames - i) * inv_r)
+			if decay > 0.0:
+				env *= decay_env
+				decay_env *= decay_step
+			var phase := i * inc
+			var s := sin(phase)
+			expected[idx] += (s + 2.0 * s * cos(phase) * harmonic) * vol * env
+			idx = (idx + 1) % expected.size()
+		var max_err := 0.0
+		for i in actual.size():
+			max_err = maxf(max_err, absf(actual[i] - expected[i]))
+		assert_true(max_err < 1e-5, "El oscilador de _add_tone coincide con sin/cos (%s, error=%.7f)" % [case["name"], max_err])
+
+	# 2c. Acorde fusionado del colchón: 3 y 4 voces, cruce de bucle y respaldo por solape/tamaño
+	for pad_case in [
+		{"name": "tríada con vuelta", "start": 0.85, "dur": 0.4, "freqs": [220.0, 261.63, 329.63], "a": 0.05, "r": 0.08},
+		{"name": "cuatríada con vuelta", "start": 0.82, "dur": 0.45, "freqs": [261.63, 329.63, 392.0, 493.88], "a": 0.06, "r": 0.09},
+		{"name": "respaldo 2 voces", "start": 0.1, "dur": 0.3, "freqs": [220.0, 330.0], "a": 0.04, "r": 0.05},
+		{"name": "respaldo envolvente solapada", "start": 0.2, "dur": 0.08, "freqs": [220.0, 261.63, 329.63], "a": 0.06, "r": 0.06},
+	]:
+		var pad_freqs: Array[float] = []
+		for f in pad_case["freqs"]:
+			pad_freqs.append(float(f))
+		var fused := PackedFloat32Array()
+		fused.resize(MusicSynth.MIX_RATE)
+		MusicSynth._add_chord_pad(fused, float(pad_case["start"]), float(pad_case["dur"]), pad_freqs, 0.055, float(pad_case["a"]), float(pad_case["r"]), 0.3)
+		var separate := PackedFloat32Array()
+		separate.resize(MusicSynth.MIX_RATE)
+		for f in pad_freqs:
+			MusicSynth._add_tone(separate, float(pad_case["start"]), float(pad_case["dur"]), f, 0.055, float(pad_case["a"]), float(pad_case["r"]), 0.0, 0.3)
+		var pad_err := 0.0
+		for i in fused.size():
+			pad_err = maxf(pad_err, absf(fused[i] - separate[i]))
+		assert_true(pad_err < 1e-6, "El colchón fusionado coincide con _add_tone por voz (%s, error=%.8f)" % [pad_case["name"], pad_err])
+
+	# 2d. Mezcla circular de búfer de nota (usada por bajo y arpegio cacheados)
+	var mix_src := PackedFloat32Array([0.25, -0.5, 0.5, 0.75, -0.125])
+	var mix_dst := PackedFloat32Array([1.0, 0.0, 0.0, 0.5])
+	var mix_start := 3.5 / MusicSynth.MIX_RATE
+	MusicSynth._mix_buf(mix_dst, mix_src, mix_start)
+	assert_equals(mix_dst, PackedFloat32Array([0.5, 0.5, 0.75, 0.625]), "_mix_buf mezcla circularmente sin perder muestras al cruzar el final")
+
 	# 3. Control desde AudioManager (sin dispositivo de audio en modo headless)
 	AudioManager.play_music("battle")
 	assert_equals(AudioManager.current_track, "battle", "play_music recuerda la pista pedida")
@@ -6215,3 +6305,425 @@ func _receive_mock_aptabase_request(server: TCPServer) -> Dictionary:
 
 	var response := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 	return {"headers": headers, "body": body, "peer": peer, "response_error": peer.put_data(response.to_utf8_buffer())}
+
+func test_phase0_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 0 (Combate, Toasts, IDs y Reglas)")
+
+	# 1. Collinear opposite-direction streams moving apart must NOT phantom-clash
+	var battle := BattleController.new()
+	var left := _make_base(Vector2(-600, 500), GameManager.Faction.PLAYER)
+	var mid_l := _make_base(Vector2(400, 500), GameManager.Faction.PLAYER)
+	var mid_r := _make_base(Vector2(600, 500), GameManager.Faction.ENEMY_1)
+	var right := _make_base(Vector2(1600, 500), GameManager.Faction.ENEMY_1)
+	var s_left := _make_stream(mid_l, left, 8, GameManager.Faction.PLAYER)
+	var s_right := _make_stream(mid_r, right, 8, GameManager.Faction.ENEMY_1)
+	battle.active_troops.append_array([s_left, s_right])
+	_simulate(battle, [s_left, s_right], 20, 0.04)
+	assert_equals(s_left.count, 8, "Streams colineales alejándose no sufren choque fantasma (izquierda)")
+	assert_equals(s_right.count, 8, "Streams colineales alejándose no sufren choque fantasma (derecha)")
+	for n in [s_left, s_right, left, mid_l, mid_r, right, battle]:
+		if is_instance_valid(n):
+			n.free()
+
+	# 2. Fractional/partial fortress combat retains precision across small packets and allied reinforcements
+	var fort := BaseNode.new()
+	fort.setup({"pos": Vector2.ZERO, "tier": 1, "troops": 5, "faction": GameManager.Faction.ENEMY_1, "type": BaseNode.BaseType.FORTRESS})
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 5, "1 tropa contra fortaleza (defensa 2.0) acumula daño sin restar todavía")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Daño acumulado exacto = 1.0")
+	# Allied reinforcement must NOT wipe partial absorbed damage
+	fort.receive_troops(GameManager.Faction.ENEMY_1, 2)
+	assert_equals(fort.troops, 7, "Refuerzo aliado suma tropas a la fortaleza")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Refuerzo aliado conserva el daño parcial acumulado")
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 6, "Segundo impacto de 1 tropa completa 2.0 efectivos y resta 1 tropa")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 0.0), "Daño acumulado vuelve a 0.0 exacto")
+	fort.receive_troops(GameManager.Faction.PLAYER, 1)
+	assert_equals(fort.troops, 6, "Tercer impacto de 1 tropa acumula de nuevo 1.0")
+	assert_true(is_equal_approx(fort.fortress_absorbed_damage, 1.0), "Daño acumulado vuelve a 1.0")
+	fort.free()
+
+	# 3. Toasts: during_battle=true toast must NOT leak deferred battle achievements mid-battle
+	var prev_scene := get_tree().current_scene
+	var dummy_battle := BattleController.new()
+	get_tree().root.add_child(dummy_battle)
+	get_tree().current_scene = dummy_battle
+	var saved_showing: bool = Toasts._showing
+	var saved_queue: Array[Dictionary] = Toasts._queue.duplicate(true)
+	Toasts._queue.clear()
+	Toasts._showing = true # Prevent spawning UI tween card while testing queue selection
+	Toasts.show_toast("★", "A", "Deferred", false)
+	Toasts.show_toast("⚠", "B", "Immediate", true)
+	var popped: Dictionary = Toasts._pop_eligible()
+	assert_equals(popped.get("title", ""), "B", "Durante batalla solo se extrae el aviso inmediato")
+	assert_equals(Toasts._queue.size(), 1, "El logro diferido permanece en cola")
+	assert_equals(Toasts._queue[0].get("title", ""), "A", "El logro diferido no se filtra durante la batalla")
+	assert_true(Toasts._pop_eligible().is_empty(), "Ningún otro aviso diferido se extrae en batalla")
+	get_tree().current_scene = prev_scene
+	dummy_battle.free()
+	Toasts._showing = saved_showing
+	Toasts._queue = saved_queue
+
+	# 4. Strict ID validation rejects malformed suffixes and non-canonical integers
+	assert_true(DailyRewards.is_challenge("daily_20500"), "ID diario válido aceptado")
+	assert_true(not DailyRewards.is_challenge("daily_abc"), "ID diario no numérico rechazado")
+	assert_true(not DailyRewards.is_challenge("daily_01"), "ID diario con cero a la izquierda rechazado")
+	assert_true(LevelGenerator.is_conquest("conquest_5"), "ID conquista válido aceptado")
+	assert_true(not LevelGenerator.is_conquest("conquest_foo"), "ID conquista no numérico rechazado")
+	assert_true(not LevelGenerator.is_conquest("conquest_-1"), "ID conquista negativo rechazado")
+	assert_true(not LevelGenerator.is_conquest("conquest_01"), "ID conquista no canónico rechazado")
+	var sample_region: String = InvasionDatabase.get_regions()[0]["id"]
+	assert_true(InvasionDatabase.parse_level(InvasionDatabase.level_id(sample_region, 1)).size() > 0, "ID invasión válido aceptado")
+	assert_true(InvasionDatabase.parse_level("%s%s_xyz" % [InvasionDatabase.PREFIX, sample_region]).is_empty(), "ID invasión no numérico rechazado")
+	assert_true(InvasionDatabase.parse_level("%s%s_01" % [InvasionDatabase.PREFIX, sample_region]).is_empty(), "ID invasión no canónico rechazado")
+
+	# 5. CampaignRules capital placement avoids overwriting player/enemy bases in non-campaign modes
+	var fake_level := {
+		"id": "conquest_99",
+		"continent": "europe",
+		"bases": [
+			{"faction": GameManager.Faction.PLAYER, "troops": 20, "tier": 2, "type": BaseNode.BaseType.STANDARD},
+			{"faction": GameManager.Faction.ENEMY_1, "troops": 20, "tier": 2, "type": BaseNode.BaseType.STANDARD},
+			{"faction": GameManager.Faction.NEUTRAL, "troops": 10, "tier": 1, "type": BaseNode.BaseType.STANDARD},
+		],
+	}
+	CampaignRules.apply_continent(fake_level, "europe", "conquest_99")
+	assert_true(not fake_level["bases"][0].get("capital", false), "La capital en Conquista no sobrescribe la base del jugador")
+	assert_true(fake_level["bases"][2].get("capital", false), "La capital en Conquista se coloca en una base neutral")
+	assert_true(not CampaignRules.description({"rule": "europe"}).begins_with("\n"), "La descripción de regla no empieza por salto de línea")
+
+	# 6. Ascension handles invalid IDs gracefully and does not double-scale recruited rivals
+	assert_true(Ascension.build("not_ascension", false).is_empty(), "Ascension.build devuelve vacío ante ID inválido")
+	var asc := Ascension.build("asc2_europe_5", false)
+	assert_true(not asc.is_empty(), "Ascension.build genera nivel válido")
+	var base_src := LevelDatabase.get_level_data("europe_5", false)
+	var asc_mult := Threat.troops(Ascension.threat(2, "europe_5")) * (1.0 + Ascension.TROOPS_PER_TIER)
+	for i in asc["bases"].size():
+		if asc["bases"][i]["faction"] != GameManager.Faction.PLAYER and asc["bases"][i]["faction"] != GameManager.Faction.NEUTRAL:
+			var orig_troops := int(base_src["bases"][i]["troops"])
+			if base_src["bases"][i]["faction"] == GameManager.Faction.NEUTRAL:
+				orig_troops = maxi(orig_troops, 18)
+			var expected_troops := maxi(1, roundi(orig_troops * asc_mult))
+			assert_equals(int(asc["bases"][i]["troops"]), expected_troops, "Ascension escala exactamente una vez las tropas rivales (base %d)" % i)
+
+	# 7. CosmeticsDatabase & NextGoal defensive guards
+	assert_equals(CosmeticsDatabase.unlock_text({"id": "unknown_item"}), "", "unlock_text maneja objetos sin continente ni coste")
+	var prev_current := GameManager.current_level_id
+	GameManager.current_level_id = "daily_20500"
+	assert_equals(NextGoal._boss(), "", "NextGoal._boss ignora IDs fuera de campaña")
+	GameManager.current_level_id = prev_current
+
+func test_phase1_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 1 (Persistencia Endurecida y Rendimiento)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. _apply_save() clamps extreme numbers, allowlists achievements, deduplicates seen_tips, syncs O(1) city set
+	GameManager._apply_save({
+		"coins": 9_999_999_999,
+		"experience": 9_999_999_999,
+		"conquest_next": 9_999_999,
+		"seen_tips": ["tip_a", "tip_a", "", "x".repeat(200), 123],
+		"achievements": {"first_victory": "unlocked", "fake_hacked_id": "unlocked"},
+		"daily": {"last_claim_day": -50, "streak": -3, "challenge_day": -99},
+		"conquered_cities": ["madrid", "paris", "unknown_city_xyz"],
+	})
+	assert_equals(GameManager.coins, GameManager.MAX_COINS, "Monedas acotadas a MAX_COINS al cargar")
+	assert_equals(GameManager.experience, GameManager.MAX_EXPERIENCE, "XP acotada a MAX_EXPERIENCE al cargar")
+	assert_equals(GameManager.conquest_next, GameManager.MAX_CONQUEST_NEXT, "conquest_next acotado al cargar")
+	assert_equals(GameManager.seen_tips, ["tip_a"] as Array[String], "seen_tips deduplicado y saneado")
+	assert_true(GameManager.is_achievement_unlocked("first_victory"), "Logro válido conservado")
+	assert_true(not GameManager.is_achievement_unlocked("fake_hacked_id"), "Logro desconocido descartado al cargar")
+	assert_equals(int(GameManager.daily["streak"]), 0, "Racha diaria negativa se ajusta a 0")
+	assert_true(GameManager._conquered_city_set.has("madrid") and not GameManager._conquered_city_set.has("unknown_city_xyz"), "Índice O(1) de ciudades sincronizado")
+
+	# 2. Mid-session disk corruption does not brick subsequent saves
+	var path := "user://test_phase1_corrupt.json"
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+	var manager := SaveCountingHarness.new()
+	add_child(manager)
+	manager.save_path = path
+	manager.coins = 500
+	assert_equals(manager.save_game(), OK, "Guardado inicial correcto")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string("{corrupt mid session")
+	f.close()
+	manager.coins = 550
+	assert_equals(manager.save_game(), OK, "Guardar tras corrupción en disco en mitad de sesión se recupera automáticamente")
+	assert_true(FileAccess.file_exists(path + ".corrupt"), "El archivo dañado se aparta como .corrupt")
+	assert_equals(int(manager._read_save(path)["data"]["coins"]), 550, "El nuevo estado válido queda guardado en disco")
+	manager.free()
+	for suffix in ["", ".previous", ".corrupt", ".tmp", ".privacy.json"]:
+		DirAccess.remove_absolute(path + suffix)
+
+	# 3. FilledPolygon stroke batching + Arrow strip indices
+	var poly := PackedVector2Array([Vector2(0, 0), Vector2(100, 0), Vector2(100, 100), Vector2(0, 0)])
+	var stroke := FilledPolygon.build_stroke_batch([poly], 4.0)
+	assert_true(stroke != null and stroke.points.size() == 8 and stroke.indices.size() == 18, "build_stroke_batch genera malla triangulada exacta")
+	var open_line := PackedVector2Array([Vector2(0, 0), Vector2(40, 10), Vector2(90, -20), Vector2(120, 30)])
+	var stroke_pair := FilledPolygon.build_stroke_batch_pair([poly, open_line], 4.7, 3.5)
+	var stroke_a := FilledPolygon.build_stroke_batch([poly, open_line], 4.7)
+	var stroke_b := FilledPolygon.build_stroke_batch([poly, open_line], 3.5)
+	assert_true(stroke_pair.size() == 2 and stroke_pair[0].points == stroke_a.points and stroke_pair[0].indices == stroke_a.indices and stroke_pair[1].points == stroke_b.points and stroke_pair[1].indices == stroke_b.indices, "build_stroke_batch_pair coincide bit a bit con dos llamadas individuales")
+	assert_true(FilledPolygon.build_stroke_batch_pair([], 4.0, 2.0).is_empty(), "build_stroke_batch_pair devuelve vacío sin líneas")
+	var ccw_tri := FilledPolygon.build(PackedVector2Array([Vector2(0, 0), Vector2(10, 0), Vector2(0, 10)]))
+	var cw_tri := FilledPolygon.build(PackedVector2Array([Vector2(0, 0), Vector2(0, 10), Vector2(10, 0)]))
+	assert_true(ccw_tri.size() == 1 and ccw_tri[0].indices == PackedInt32Array([0, 1, 2]), "build triángula CCW directamente")
+	assert_true(cw_tri.size() == 1 and cw_tri[0].indices == PackedInt32Array([0, 2, 1]), "build triángula CW directamente")
+	var big_ring := TerritoryMap2D._circle(Vector2(500, 500), 200.0, 520)
+	var big_fills := FilledPolygon.build_all([big_ring])
+	assert_true(big_fills.size() == 1 and big_fills[0].indices.size() >= (big_ring.size() - 2) * 3, "build_all divide y fusiona polígonos grandes en una sola llamada de dibujo")
+	var outer_box := PackedVector2Array([Vector2(0, 0), Vector2(200, 0), Vector2(200, 200), Vector2(0, 200)])
+	assert_true(TerritoryMap2D._rect_in_convex(Rect2(20, 20, 40, 40), outer_box), "_rect_in_convex detecta rectángulos interiores")
+	assert_true(not TerritoryMap2D._rect_in_convex(Rect2(180, 20, 40, 40), outer_box), "_rect_in_convex rechaza rectángulos parcialmente exteriores")
+	var strip_idx := BattleController._arrow_strip_indices(10)
+	assert_equals(strip_idx.size(), 54, "Los índices de la flecha generan (n-1)*6 índices O(n)")
+
+	# 4. TerritoryMap2D disables _process when idle and wakes on conquest
+	var map := TerritoryMap2D.new()
+	add_child(map)
+	var b1 := _make_base(Vector2(200, 200), GameManager.Faction.PLAYER)
+	var b2 := _make_base(Vector2(600, 200), GameManager.Faction.ENEMY_1)
+	map.generate_map([b1, b2], Rect2(0, 0, 800, 400))
+	assert_true(not map.is_processing(), "TerritoryMap2D desactiva _process en reposo")
+	var prev_rm: bool = GameManager.settings["reduced_motion"]
+	GameManager.settings["reduced_motion"] = false
+	map.on_base_conquered(b2, GameManager.Faction.PLAYER)
+	assert_true(map.is_processing(), "TerritoryMap2D activa _process al iniciar transición de conquista")
+	GameManager.settings["reduced_motion"] = prev_rm
+	map.free()
+	b1.free()
+	b2.free()
+
+	GameManager._apply_save(saved)
+
+func test_phase2_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 2 (Arquitectura Modular, IA Táctica y UI Incremental)")
+	var saved := GameManager.save_data().duplicate(true)
+
+	# 1. Opportunist AI respects fortress hold inside _joint_sources
+	var battle := BattleController.new()
+	battle.level_id = "oceania_5"
+	battle.battle_time = 60.0
+	var fort := _make_base(Vector2(200, 500), GameManager.Faction.ENEMY_3, 18)
+	fort.base_type = BaseNode.BaseType.FORTRESS
+	fort.max_capacity = 60
+	var ally := _make_base(Vector2(300, 500), GameManager.Faction.ENEMY_3, 18)
+	var target := _make_base(Vector2(500, 500), GameManager.Faction.PLAYER, 20)
+	battle.bases.append_array([fort, ally, target])
+	var ai := AIController.new()
+	ai.setup(battle, GameManager.Faction.ENEMY_3)
+	var js := ai._joint_sources([fort, ally], target)
+	assert_true(not js.has(fort), "El Oportunista no abandona su fortaleza sin llenar en ataques conjuntos")
+	assert_true(js.has(ally), "El aliado normal sí participa como candidato de ataque conjunto")
+
+	# 2. Siege-defense allied reinforcement responds to hostile incoming troops
+	var attacker := _make_base(Vector2(700, 500), GameManager.Faction.PLAYER, 40)
+	var siege_stream := _make_stream(attacker, ally, 35, GameManager.Faction.PLAYER)
+	battle.bases.append(attacker)
+	battle.active_troops.append(siege_stream)
+	var rescuer := _make_base(Vector2(250, 620), GameManager.Faction.ENEMY_3, 25)
+	battle.bases.append(rescuer)
+	ai._rebuild_incoming()
+	var defend_util := ai.evaluate_target_utility(rescuer, ally)
+	assert_true(defend_util > 150.0, "La IA prioriza reforzar una base aliada bajo asedio hostil real")
+
+	# 3. 3-way projected defense accounts for a third faction capturing a neutral target first
+	var neutral_contested := _make_base(Vector2(600, 700), GameManager.Faction.NEUTRAL, 5)
+	var rival_sender := _make_base(Vector2(800, 700), GameManager.Faction.ENEMY_2, 30)
+	var rival_stream := _make_stream(rival_sender, neutral_contested, 25, GameManager.Faction.ENEMY_2)
+	battle.bases.append_array([neutral_contested, rival_sender])
+	battle.active_troops.append(rival_stream)
+	ai._rebuild_incoming()
+	assert_true(ai.get_projected_defense(rescuer, neutral_contested) >= 15.0, "Defensa proyectada a 3 bandas estima la guarnición rival tras capturar neutral")
+
+	# 4. Sea-lane rear-base forwarding from isolated rear base to frontline ally
+	var rear := _make_base(Vector2(50, 900), GameManager.Faction.ENEMY_1, 20)
+	var front := _make_base(Vector2(250, 900), GameManager.Faction.ENEMY_1, 15)
+	var foe := _make_base(Vector2(450, 900), GameManager.Faction.PLAYER, 12)
+	var sea_battle := BattleController.new()
+	sea_battle.battle_time = 60.0
+	sea_battle.bases.append_array([rear, front, foe])
+	sea_battle.level_data = {"sea_lanes": [Vector2i(0, 1), Vector2i(1, 2)]}
+	var sea_ai := AIController.new()
+	sea_ai.setup(sea_battle, GameManager.Faction.ENEMY_1)
+	assert_true(sea_ai.evaluate_target_utility(rear, front) > 50.0, "Base de retaguardia en rutas marítimas envía refuerzos hacia la base aliada del frente")
+
+	for n in [siege_stream, rival_stream, fort, ally, target, attacker, rescuer, neutral_contested, rival_sender, ai, battle, rear, front, foe, sea_ai, sea_battle]:
+		if is_instance_valid(n):
+			n.free()
+
+	# 5. ArmyTab refreshes upgrade cards in-place without rebuilding DOM nodes on purchase
+	GameManager._apply_save({"coins": 5000, "upgrades": {"production_rate": 1}})
+	var ArmyTabScript = load("res://scripts/ui/army_tab.gd")
+	var army_tab = ArmyTabScript.new()
+	add_child(army_tab)
+	var card_before: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_true(card_before != null, "ArmyTab crea la tarjeta de mejora")
+	assert_true(GameManager.buy_upgrade("production_rate"), "La compra de mejora tiene éxito")
+	var card_after: Node = army_tab.content.find_child("UpgradeCard_production_rate", true, false)
+	assert_equals(card_after, card_before, "ArmyTab actualiza la tarjeta de mejora en sitio sin reconstruirla")
+	army_tab.free()
+
+	GameManager._apply_save(saved)
+
+func test_phase3_regressions() -> void:
+	print("\n-> Test: Regresiones Fase 3 (next_level_for, GeoDatabase sin recurso retenido y AchievementDatabase O(1))")
+	# 1. GameManager.next_level_for resuelve el siguiente nivel en todos los modos
+	assert_equals(GameManager.next_level_for("europe_1"), "europe_2", "next_level_for avanza en campaña")
+	assert_equals(GameManager.next_level_for("daily_20000"), "", "El desafío diario no tiene siguiente nivel secuencial")
+	assert_equals(GameManager.next_level_for("conquest_3"), "conquest_4", "next_level_for avanza en conquista")
+	assert_equals(GameManager.next_level_for("inv_iberia_1"), "inv_iberia_2", "next_level_for avanza en invasión")
+	assert_equals(GameManager.next_level_for(Ascension.level_id(Ascension.MIN_TIER, "europe_1")), Ascension.level_id(Ascension.MIN_TIER, "europe_2"), "next_level_for avanza en ascensión")
+
+	# 2. GeoDatabase carga desde FileAccess sin retener recurso JSON duplicado en ResourceLoader
+	assert_true(GeoDatabase.has_city("madrid"), "GeoDatabase carga ciudades correctamente desde FileAccess")
+	assert_true(GeoDatabase.get_land().size() > 0, "GeoDatabase carga polígonos de tierra")
+	assert_true(GeoDatabase.get_borders().size() > 0, "GeoDatabase carga fronteras")
+	assert_true(not ResourceLoader.has_cached(GeoDatabase.DATA_PATH), "GeoDatabase no retiene el recurso JSON crudo en ResourceLoader")
+
+	# 3. AchievementDatabase.get_by_id usa caché O(1) con resultados exactos
+	assert_equals(AchievementDatabase.get_by_id("first_victory").get("reward", 0), 50, "AchievementDatabase.get_by_id devuelve logro válido")
+	assert_true(AchievementDatabase.get_by_id("nonexistent_achievement_id").is_empty(), "AchievementDatabase.get_by_id devuelve vacío si no existe")
+
+func test_modal_focus_freed_capture() -> void:
+	print("\n-> Test: Cierre de modal con foco previo liberado o activo (GODOT-8)")
+	var spy := ErrorSpy.new()
+	OS.add_logger(spy)
+
+	# 1. Foco previo liberado antes de cerrar la tarjeta modal no debe emitir errores de lambda liberada
+	var doomed_focus := Button.new()
+	add_child(doomed_focus)
+	doomed_focus.grab_focus()
+	var card := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card)
+	await get_tree().process_frame
+	doomed_focus.free()
+	card.free()
+	await get_tree().process_frame
+
+	# 2. Foco previo vivo sigue recuperándose al cerrar el modal
+	var live_focus := Button.new()
+	add_child(live_focus)
+	live_focus.grab_focus()
+	var card_live := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card_live)
+	await get_tree().process_frame
+	card_live.free()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	assert_equals(get_viewport().gui_get_focus_owner(), live_focus,
+		"Al cerrar la tarjeta modal el foco vuelve al control previo si sigue vivo")
+	live_focus.free()
+
+	# 3. Sin foco previo, abrir y cerrar el modal no emite errores
+	var card_no_focus := UIThemeHelper.create_modal_card("Test", "Body", "OK", func(): pass, true)
+	add_child(card_no_focus)
+	await get_tree().process_frame
+	card_no_focus.free()
+	await get_tree().process_frame
+
+	OS.remove_logger(spy)
+	var errors := spy.snapshot()
+	assert_true(errors.is_empty(), "Cerrar un modal cuyo foco previo fue liberado no genera errores de motor: %s" % str(errors))
+
+func test_combat_resolver_fast_paths() -> void:
+	print("\n-> Test: Rutas rápidas de CombatResolver y limpieza inversa de tropas")
+	var battle = load("res://scripts/battle/battle_controller.gd").new()
+	var flashes: Array[Dictionary] = []
+
+	# 1. Listas vacías, unitarias o solo neutrales no hacen nada ni retienen referencias
+	var a := _make_base(Vector2(100, 500))
+	var b := _make_base(Vector2(900, 500))
+	var c := _make_base(Vector2(1100, 500))
+	var d := _make_base(Vector2(906, 500))
+	var neutral := _make_stream(a, b, 5, GameManager.Faction.NEUTRAL)
+	CombatResolver.resolve_all([], flashes)
+	CombatResolver.resolve_all([neutral], flashes)
+	CombatResolver.resolve_all([neutral, neutral], flashes)
+	assert_equals(flashes.size(), 0, "resolve_all ignora listas vacías, unitarias y neutrales")
+
+	# 2. Choque frontal: rechazo temprano fuera de rango y choque exacto dentro de HEAD_ON_RANGE
+	var h1 := _make_stream(a, b, 10, GameManager.Faction.PLAYER)
+	var h2 := _make_stream(b, a, 6, GameManager.Faction.ENEMY_1)
+	h1.head_dist = 0.0
+	h2.head_dist = 0.0
+	CombatResolver.resolve_all([h1, h2], flashes)
+	assert_equals(h1.count, 10, "resolve_head_on rechaza tropas todavía separadas")
+	assert_equals(h2.count, 6, "resolve_head_on no daña tropas fuera de rango")
+	battle.active_troops.clear()
+	battle.active_troops.append_array([h1, h2])
+	for _i in 60:
+		_simulate(battle, [h1, h2], 1, 0.05)
+		if not is_instance_valid(h2):
+			break
+	assert_true(is_instance_valid(h1), "resolve_head_on mantiene viva la hilera ganadora antes de llegar")
+	assert_equals(h1.count, 4, "resolve_head_on conserva la diferencia exacta al chocar")
+	assert_true(not is_instance_valid(h2), "resolve_head_on aniquila la hilera menor")
+
+	# 3. Colineales anti-paralelas en distintas bases con AABBs ligeramente separados
+	var col1 := _make_stream(a, b, 5, GameManager.Faction.PLAYER)
+	var col2 := _make_stream(c, d, 5, GameManager.Faction.ENEMY_1)
+	col1.head_dist = col1.path_length
+	col2.head_dist = col2.path_length
+	col1.last_advance = 2.0
+	col2.last_advance = 2.0
+	var gap_end := (col2.start_pos.x - col2.path_length) - (col1.start_pos.x + col1.path_length)
+	assert_true(gap_end > 0.0 and gap_end <= CombatResolver.HEAD_ON_RANGE,
+		"Precondición colineal: AABBs separados pero dentro de HEAD_ON_RANGE (gap=%.2f)" % gap_end)
+	CombatResolver.resolve_all([col1, col2], flashes)
+	assert_equals(col1.count, 0, "Respaldo colineal anti-paralelo sigue resolviendo choque (t1)")
+	assert_equals(col2.count, 0, "Respaldo colineal anti-paralelo sigue resolviendo choque (t2)")
+
+	# 4. Cruces con AABBs disjuntos y cruce sin paquetes cercanos (packets_near vacío)
+	var e := _make_base(Vector2(100, 100))
+	var f := _make_base(Vector2(300, 100))
+	var g := _make_base(Vector2(200, 0))
+	var h := _make_base(Vector2(200, 200))
+	var far1 := _make_stream(a, b, 8, GameManager.Faction.PLAYER)
+	var far2 := _make_stream(e, f, 8, GameManager.Faction.ENEMY_1)
+	var cross1 := _make_stream(e, f, 8, GameManager.Faction.PLAYER)
+	var cross2 := _make_stream(g, h, 8, GameManager.Faction.ENEMY_1)
+	cross1.head_dist = 0.0
+	cross2.head_dist = cross2.path_length * 0.5
+	assert_equals(cross1.packets_near(cross1.path_length * 0.5).size(), 0,
+		"packets_near devuelve arreglo vacío cuando no hay paquetes en el cruce")
+	flashes.clear()
+	CombatResolver.resolve_all([far1, far2], flashes)
+	CombatResolver.resolve_all([cross1, cross2], flashes)
+	assert_equals(flashes.size(), 0, "AABBs disjuntos y cruces vacíos no producen choques ni destellos")
+	assert_equals(cross1.count, 8, "Tropa fuera del punto de cruce permanece intacta")
+	assert_equals(cross2.count, 8, "Segunda tropa sin cruce efectivo permanece intacta")
+
+	# 5. Varias tropas aniquiladas en el mismo tick se limpian sin active_troops.duplicate()
+	var dead1 := _make_stream(a, b, 4, GameManager.Faction.PLAYER)
+	var dead2 := _make_stream(b, a, 4, GameManager.Faction.ENEMY_1)
+	var dead3 := _make_stream(e, f, 5, GameManager.Faction.PLAYER)
+	var dead4 := _make_stream(f, e, 5, GameManager.Faction.ENEMY_1)
+	for t in [dead1, dead2, dead3, dead4]:
+		t.head_dist = t.path_length * 0.5
+	battle.active_troops.clear()
+	battle.active_troops.append_array([dead1, dead2, dead3, dead4])
+	battle._process_troop_collisions()
+	assert_equals(battle.active_troops.size(), 0,
+		"Limpieza inversa elimina todas las tropas con count <= 0 en el mismo tick")
+
+	# 6. Orden determinista entre tres facciones (b2 separada para que e2 no pierda paquetes por _drop_pending)
+	var b2 := _make_base(Vector2(900, 500), GameManager.Faction.ENEMY_2, 10)
+	var p := _make_stream(a, b, 10, GameManager.Faction.PLAYER)
+	var e1 := _make_stream(b, a, 4, GameManager.Faction.ENEMY_1)
+	var e2 := _make_stream(b2, a, 3, GameManager.Faction.ENEMY_2)
+	battle.active_troops.clear()
+	battle.active_troops.append_array([p, e1, e2])
+	for _i in 60:
+		_simulate(battle, [p, e1, e2], 1, 0.05)
+		if not is_instance_valid(e1) and not is_instance_valid(e2):
+			break
+	assert_true(is_instance_valid(p), "Orden determinista 3 facciones mantiene viva la hilera ganadora")
+	assert_equals(p.count, 3, "Orden determinista 3 facciones conserva 10 - 4 - 3 = 3")
+	assert_true(not is_instance_valid(e1), "Primera facción enemiga queda aniquilada")
+	assert_true(not is_instance_valid(e2), "Segunda facción enemiga queda aniquilada")
+
+	for n in [neutral, h1, h2, col1, col2, far1, far2, cross1, cross2, dead1, dead2, dead3, dead4, p, e1, e2, a, b, b2, c, d, e, f, g, h, battle]:
+		if is_instance_valid(n):
+			n.free()

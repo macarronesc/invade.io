@@ -51,12 +51,21 @@ var _generation := 0
 
 var _session_id := ""
 var _last_touched_unix := 0
+var _rng := RandomNumberGenerator.new()
+var _consecutive_failures := 0
+const MAX_CONSECUTIVE_RETRIES := 5
 
 ## Only one request is ever in flight at a time. This prevents HTTPRequest
 ## nodes (and their batches) from piling up while offline or when the server
 ## is slow — without it, a 30s timeout against a 10s flush interval would stack
 ## several requests at once.
 var _request_in_flight := false
+
+
+func _ready() -> void:
+	# Keep flushing when the game tree pauses (e.g. battle pause / app background).
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_rng.randomize()
 
 
 ## Initialize the client. Safe to call once, typically from your main scene's
@@ -99,6 +108,7 @@ func init(app_key: String, options: Dictionary = {}) -> bool:
 	_base_url = _base_url.trim_suffix("/")
 
 	_system_props = _build_system_props()
+	_consecutive_failures = 0
 	_initialized = true
 	_start_flush_timer()
 
@@ -115,6 +125,7 @@ func disable() -> void:
 	_system_props.clear()
 	_session_id = ""
 	_last_touched_unix = 0
+	_consecutive_failures = 0
 	_request_in_flight = false
 	if is_instance_valid(_flush_timer):
 		_flush_timer.stop()
@@ -142,8 +153,8 @@ func track(event_name: String, props: Dictionary = {}) -> void:
 		"timestamp": _now_iso8601(),
 		"sessionId": _get_or_create_session(),
 		"eventName": event_name,
-		"systemProps": _system_props,
-		"props": props,
+		"systemProps": _system_props.duplicate(),
+		"props": props.duplicate(),
 	}
 
 	_event_queue.append(event)
@@ -161,7 +172,7 @@ func track(event_name: String, props: Dictionary = {}) -> void:
 ## fills up, and on quit. Safe to call manually. No-op if not initialized or
 ## the queue is empty.
 func flush() -> void:
-	if not _initialized or _event_queue.is_empty():
+	if not _initialized or _event_queue.is_empty() or not is_inside_tree():
 		return
 
 	# One request at a time: if a send is already running, leave the events
@@ -179,6 +190,7 @@ func _start_flush_timer() -> void:
 	if not is_instance_valid(_flush_timer):
 		_flush_timer = Timer.new()
 		_flush_timer.one_shot = false
+		_flush_timer.process_mode = Node.PROCESS_MODE_ALWAYS
 		_flush_timer.timeout.connect(flush)
 		add_child(_flush_timer)
 	_flush_timer.wait_time = _flush_interval
@@ -193,7 +205,8 @@ func _send_batch(batch: Array) -> void:
 	# (request_completed always fires — on success, failure, or timeout — so the
 	# node never leaks).
 	var http := HTTPRequest.new()
-	http.use_threads = true
+	http.process_mode = Node.PROCESS_MODE_ALWAYS
+	http.use_threads = not OS.has_feature("web")
 	http.timeout = _timeout
 	_active_http = http
 	add_child(http)
@@ -237,17 +250,24 @@ func _on_request_completed(result: int, response_code: int, body: PackedByteArra
 		return
 
 	if response_code < 200 or response_code >= 300:
-		# 4xx usually means a bad payload/key and will never succeed, so we
-		# drop those; 5xx and the rest are transient and worth retrying.
-		if response_code >= 400 and response_code < 500:
+		# 4xx (except 429 rate-limit) means a bad payload/key and will never succeed.
+		if response_code >= 400 and response_code < 500 and response_code != 429:
 			push_warning("[Aptabase] Server rejected %d events (HTTP %d): %s. Dropping." % [
 				batch.size(), response_code, body.get_string_from_utf8()
 			])
 		else:
-			push_warning("[Aptabase] HTTP %d while sending events. Re-queued." % response_code)
-			_requeue(batch)
+			_consecutive_failures += 1
+			if _consecutive_failures > MAX_CONSECUTIVE_RETRIES:
+				push_warning("[Aptabase] HTTP %d after %d retries; dropping poison batch (%d events)." % [
+					response_code, MAX_CONSECUTIVE_RETRIES, batch.size()
+				])
+				_consecutive_failures = 0
+			else:
+				push_warning("[Aptabase] HTTP %d while sending events. Re-queued." % response_code)
+				_requeue(batch)
 		return
 
+	_consecutive_failures = 0
 	if _is_debug:
 		print("[Aptabase] sent %d event(s)." % batch.size())
 
@@ -296,7 +316,7 @@ func _get_or_create_session() -> String:
 
 func _new_session_id() -> String:
 	var epoch_seconds := int(Time.get_unix_time_from_system())
-	var random_part := randi() % 100000000
+	var random_part := _rng.randi() % 100000000
 	return str(epoch_seconds * 100000000 + random_part)
 
 
@@ -306,9 +326,7 @@ func _now_iso8601() -> String:
 
 
 func _notification(what: int) -> void:
-	# Best-effort flush when the game is closing. This kicks off a send, but the
-	# async round-trip generally won't complete during teardown, so the last
-	# unsent batch may be lost on quit — lower flush_interval if that matters.
-	# It never blocks or errors; it's purely a "last chance" attempt.
-	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_PREDELETE:
+	# Best-effort flush when the game is closing. Never spawn HTTPRequest during
+	# NOTIFICATION_PREDELETE when the node is already tearing down.
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		flush()

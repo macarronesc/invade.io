@@ -6,10 +6,10 @@ const AUTOLOAD_NAME := "Aptabase"
 const AUTOLOAD_PATH := "res://addons/aptabase/aptabase.gd"
 
 
-func _enter_tree() -> void:
+func _enable_plugin() -> void:
 	if not ProjectSettings.has_setting("autoload/" + AUTOLOAD_NAME):
 		add_autoload_singleton(AUTOLOAD_NAME, AUTOLOAD_PATH)
 
 
-func _exit_tree() -> void:
+func _disable_plugin() -> void:
 	remove_autoload_singleton(AUTOLOAD_NAME)

@@ -151,6 +151,8 @@ func _build_atlas() -> void:
 	dots.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var per_continent := {}
 	for key in conquered:
+		if not GeoDatabase.has_city(key):
+			continue
 		var lonlat: Vector2 = GeoDatabase.get_city(key).get("lonlat", Vector2.ZERO)
 		dots.points.append(_project(lonlat))
 		var cont := GeoDatabase.continent_of(lonlat)
@@ -172,8 +174,10 @@ func _build_atlas() -> void:
 	else:
 		var recent: Array[String] = []
 		for i in range(conquered.size() - 1, maxi(-1, conquered.size() - 6), -1):
-			recent.append(GeoDatabase.city_name(GeoDatabase.get_city(conquered[i])))
-		card.add_child(UIThemeHelper.paragraph(LocaleStrings.text("atlas_recent") % " · ".join(recent), ""))
+			if GeoDatabase.has_city(conquered[i]):
+				recent.append(GeoDatabase.city_name(GeoDatabase.get_city(conquered[i])))
+		if not recent.is_empty():
+			card.add_child(UIThemeHelper.paragraph(LocaleStrings.text("atlas_recent") % " · ".join(recent), ""))
 
 static func _project(lonlat: Vector2) -> Vector2:
 	return Vector2((lonlat.x + 180.0) / 360.0 * ATLAS_SIZE.x, (ATLAS_LAT.y - lonlat.y) / (ATLAS_LAT.y - ATLAS_LAT.x) * ATLAS_SIZE.y)

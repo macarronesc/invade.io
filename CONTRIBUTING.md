@@ -19,6 +19,10 @@ feedback, device testing, and documentation are all welcome.
 5. Run the [checks appropriate to your change](docs/TESTING.md#choose-checks-for-your-change)
    and report commands, results, warnings, skips, and device limitations in the PR.
 
+Website changes deploy from `main`; PRs targeting `dev` provide a separate
+downloadable website/docs preview, including the browser build, for testing. See the
+[preview instructions](docs/WEBSITE.md#download-a-dev-pr-preview).
+
 For UI changes, include representative before/after images and check long text,
 RTL, themes, and orientation. For translation changes, preserve formatting tokens and their order, and edit
 `locale/strings.csv` directly; native-speaker review of any language is very
